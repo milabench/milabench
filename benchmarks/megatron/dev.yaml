@@ -37,7 +37,7 @@ _megatron_glm5:
     # the glm5 plugin's RoPE needs NVIDIA apex (not installed): SGLang's kernels instead (plugin needs TP=1, CP=1)
     MEGATRON_USE_SGLANG_ROPE: "1"
     # events (rate, a2a_time, loss, ...) also go to wandb through benchmate's wandb_push (main.py). The compute nodes have
-    # no direct internet: `module load httpproxy` in the job (scripts/rorqual/job.sbatch), or WANDB_MODE=offline + `wandb sync`
+    # no direct internet: `module load httpproxy` in the job (slurm/rorqual/job.sbatch), or WANDB_MODE=offline + `wandb sync`
     BENCHMATE_WANDB: "1"
   frozen:
     preset: experts
@@ -714,7 +714,7 @@ megatron-glm5-check-fit-full-50n:
   argv:
     --train-iters: 4
 
-# Full-training fit ladder (scripts/rorqual/01_check_full.sh runs it in this order and stops at the first entry that
+# Full-training fit ladder (slurm/rorqual/01_check_full.sh runs it in this order and stops at the first entry that
 # completes): each step lowers the memory of the heaviest stage more than the previous one. 4 steps each.
 megatron-glm5-check-fit-full-offload025-50n:
   inherits: megatron-glm5-check-fit-full-50n

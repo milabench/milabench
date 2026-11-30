@@ -214,6 +214,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         self._enable_fp8_training = cfg.get("enable_fp8_training", False)
         self._fp8_recipe_name = cfg.get("fp8_recipe_name", None)
         self.save_every_n_steps = cfg.get("save_every_n_steps")
+        # milabench: checkpoints are not part of the measurement, skip them unless asked
+        self._save_checkpoints = cfg.get("save_checkpoint", False)
 
         self._run_val_every_n_steps = cfg.get("run_val_every_n_steps", None)
         if self._run_val_every_n_steps is not None:
@@ -918,6 +920,8 @@ class FullFinetuneRecipeDistributed(FTRecipeInterface):
         return log_dict
 
     def save_checkpoint(self, *, epoch: int, full_tensors: bool):
+        if not self._save_checkpoints:
+            return
         training_progress_epoch = epoch
         if self.global_step % self._steps_per_epoch == 0:
             training_progress_epoch += 1

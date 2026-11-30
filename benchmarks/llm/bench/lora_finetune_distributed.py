@@ -193,6 +193,8 @@ class LoRAFinetuneRecipeDistributed(FTRecipeInterface):
         self._logger = utils.get_logger(cfg.log_level)
 
         self.save_every_n_steps = cfg.get("save_every_n_steps")
+        # milabench: checkpoints are not part of the measurement, skip them unless asked
+        self._save_checkpoints = cfg.get("save_checkpoint", False)
 
         if (
             self._log_peak_memory_stats
@@ -718,6 +720,8 @@ class LoRAFinetuneRecipeDistributed(FTRecipeInterface):
         epoch: int,
         full_tensors: bool,
     ) -> None:
+        if not self._save_checkpoints:
+            return
         self._checkpoint_client.save_checkpoint(
             model=self._model,
             optimizer=self._optimizer,

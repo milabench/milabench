@@ -59,7 +59,12 @@ def log_patterns():
         "cpudata", "process", "iodata", "netdata"
     )
 
-    lean = base_metrics + gpu_metrics + system_metrics
+    # TimedIterator.record_lap events (see metrics.py _push_lap_events)
+    lap_metrics = (
+        "iter_create", "iter_start", "work_lap", "iter_end",
+    )
+
+    lean = base_metrics + gpu_metrics + system_metrics + lap_metrics
 
     match log_pattern.lower():
         case 'lean':
