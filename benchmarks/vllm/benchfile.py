@@ -17,6 +17,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from server_backends import multinode_dp_flags  # noqa: E402
 
 
+def _cuda_compute_major():
+    """Compute capability major of the GPUs of this node (nvidia-smi), None if unknown"""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.split()
+        return int(float(out[0])) if out else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _has_flag(args, flag):
+    return any(str(a) == flag or str(a).startswith(flag + "=") for a in args)
+
+
 # vLLM-only server flags; ATOM accepts --served-model-name and --trust-remote-code.
 _VLLM_ONLY_SERVER_FLAGS = frozenset(
     {
@@ -256,6 +273,16 @@ class VLLM(Package):
 
     def server_argv(self, prepare=False):
         args = self.base_server_argv(prepare=prepare)
+        # sm_120 (RTX PRO 6000 Blackwell): vLLM picks the FlashInfer CUTLASS unquantized MoE, whose
+        # autotune takes ~84 min at startup (vllm-moe-code-gpus, Llama-4-Scout TP=8) and is not
+        # faster than Triton (1689 vs 1732 tok/s, lynx 2026-12-01). sm_100 uses FlashInfer TRTLLM.
+        if (
+            self.server_backend() == "vllm"
+            and self._arch() == "cuda"
+            and not _has_flag(args, "--moe-backend")
+            and _cuda_compute_major() == 12
+        ):
+            args.extend(["--moe-backend", "triton"])
         if self.multinode_dp():
             nodes = self.dp_nodes()
             return args + multinode_dp_flags(
