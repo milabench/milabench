@@ -134,10 +134,14 @@ class WhisperBenchmark(InferenceBenchmark):
         )
 
     def dataloader(self, dataset, args):
+        # the FLAC decode + resampling to 16 kHz (Audio cast) run in __getitem__: off the main
+        # process (0 workers: on the critical path of every batch)
         return DataLoader(
             dataset,
             batch_size=args.batch_size,
-            num_workers=0,
+            num_workers=4,
+            persistent_workers=True,
+            prefetch_factor=2,
             pin_memory=True,
             collate_fn=self.collate,
         )
@@ -160,12 +164,15 @@ class WhisperBenchmark(InferenceBenchmark):
 
             # Whisper encoder requires fixed 3000 mel frames (30s); padding=True
             # only pads to the longest clip in the batch.
+            # device: the log-mel spectrogram (STFT) is computed with torch on the GPU instead of
+            # numpy on one CPU core
             inputs = processor(
                 audio,
                 return_tensors="pt",
                 padding="max_length",
                 return_attention_mask=True,
                 sampling_rate=16_000,
+                device=str(device),
             )
 
             generate_inputs = {
@@ -270,10 +277,11 @@ class FluxBenchmark(InferenceBenchmark):
             for model in models:
                 pass
 
-        # pipeline.transformer.to(memory_format=torch.channels_last)
-        # pipeline.vae.to(memory_format=torch.channels_last)
-        # pipeline.transformer.enable_forward_chunking(chunk_size=1, dim=1)
-        # torch.compile(pipeline.)
+        # fixed shapes (resolution, batch size) and 50 denoising steps per batch: the compiled
+        # transformer is reused 50x per batch, inductor fuses its norms / modulations / RoPE
+        pipe.transformer = torch.compile(pipe.transformer)
+        # NHWC VAE decode (convolutions)
+        pipe.vae.to(memory_format=torch.channels_last)
 
         # save some VRAM by offloading the model to CPU. Remove this if you have enough GPU power
         # pipe.enable_model_cpu_offload()
