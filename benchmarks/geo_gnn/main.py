@@ -157,7 +157,10 @@ def main():
 
     dataloader_kwargs = {}
     if args.num_workers > 0:
+        # Collating 4096 graphs takes longer than a PNA step: with no workers it ran in the
+        # main process and the steps alternated fast/slow on every platform
         dataloader_kwargs["persistent_workers"] = True
+        dataloader_kwargs["pin_memory"] = True
 
     train_loader = DataLoader(
         train_dataset,
@@ -186,7 +189,9 @@ def main():
     model.train()  # No eval ever.
     for epoch in range(1, args.epochs + 1):
         for step, batch in enumerate(loader):
-            batch = batch.to(device)
+            # graph count read on the CPU copy: int() of a device tensor syncs every step
+            bs = batch_size(batch)
+            batch = batch.to(device, non_blocking=True)
 
             if args.use3d:
                 molecule_repr = model(z=batch.z, pos=batch.pos, batch=batch.batch)
@@ -195,7 +200,7 @@ def main():
                     x=batch.x.type(torch.float),
                     batch=batch.batch,
                     edge_index=batch.edge_index,
-                    batch_size=batch_size(batch),
+                    batch_size=bs,
                 )
                 molecule_repr = global_max_pool(molecule_repr, batch.batch)
 
