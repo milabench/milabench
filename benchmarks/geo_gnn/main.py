@@ -160,13 +160,13 @@ def main():
         # Collating 4096 graphs takes longer than a PNA step: with no workers it ran in the
         # main process and the steps alternated fast/slow on every platform
         dataloader_kwargs["persistent_workers"] = True
-        dataloader_kwargs["pin_memory"] = True
 
     train_loader = DataLoader(
         train_dataset,
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
+        pin_memory=True,
         **dataloader_kwargs,
     )
 
@@ -178,7 +178,8 @@ def main():
     # set up optimizer
     # different learning rate for different part of GNN
     model_param_group = [{"params": model.parameters(), "lr": args.lr}]
-    optimizer = optim.Adam(model_param_group, lr=args.lr, weight_decay=0)
+    # fused: one kernel for the whole update (the steps are tiny, launch bound)
+    optimizer = optim.Adam(model_param_group, lr=args.lr, weight_decay=0, fused=torch.cuda.is_available())
 
     lr_scheduler = None
     lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
@@ -213,7 +214,7 @@ def main():
 
             loss = criterion(pred, y)
 
-            optimizer.zero_grad()
+            optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
 

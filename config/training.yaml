@@ -126,6 +126,8 @@ resnet50:
     --model: resnet50
     --batch-size: "auto_batch(256)"
     --num-workers: "auto({n_worker}, 8)"
+    # pytorch_gpu_decode (nvjpeg decode + augmentation on the GPU) is faster at bs 256 (~4450 vs
+    # ~3080 img/s/GPU true throughput) but runs out of memory at the resized batch size (4296)
     --loader: pytorch
     --optim: channel_last
   
@@ -180,6 +182,8 @@ _convnext_large-base:
   argv:
     --model: convnext_large
     --batch-size: "auto_batch(128)"
+    # NHWC: the Permute around every block's LayerNorm + Linear becomes free (no copies)
+    --optim: [channel_last, compile]
   voir:
     options:
       stop: 60
@@ -220,6 +224,7 @@ regnet_y_128gf:
   argv:
     --model: regnet_y_128gf
     --batch-size: "auto_batch(64)"
+    --optim: [channel_last, compile]
 
 _bert-base:
   inherits: _hf
@@ -234,6 +239,7 @@ _bert-base:
   argv:
     --model: "Bert"
     --batch-size: "auto_batch(32)"
+    --compile: true
   voir:
     options:
       stop: 60
@@ -274,6 +280,7 @@ t5:
   argv:
     --model: "T5"
     --batch-size: "auto_batch(16)"
+    --compile: true
 
 reformer:
   inherits: _hf
@@ -287,6 +294,7 @@ reformer:
   argv:
     --model: "Reformer"
     --batch-size: "auto_batch(32)"
+    --compile: true
 
 whisper:
   inherits: _hf
@@ -301,6 +309,7 @@ whisper:
   argv:
     --model: "Whisper"
     --batch-size: "auto_batch(64)"
+    --compile: true
 
 focalnet:
   inherits: _timm
@@ -532,6 +541,8 @@ llm-lora-single:
     batch_size=auto_batch(8): true
     gradient_accumulation_steps=8: true
     device={device_name}: true
+    # torchtune: compile the decoder layers + chunked loss (faster, less memory)
+    compile=True: true
 
 
 llm-lora-ddp-gpus:
@@ -559,6 +570,8 @@ llm-lora-ddp-gpus:
     batch_size=auto_batch(8): true
     gradient_accumulation_steps=8: true
     device={device_name}: true
+    # torchtune: compile the decoder layers + chunked loss (faster, less memory)
+    compile=True: true
 
 
 
@@ -619,6 +632,8 @@ llm-lora-mp-gpus:
     batch_size=auto_batch(8): true
     gradient_accumulation_steps=1: true
     device={device_name}: true
+    # torchtune compile: -6% at the std batch (noisy) but +17% at the resized batch
+    compile=True: true
   
 llm-full-mp-gpus:
   voir:
@@ -652,6 +667,9 @@ llm-full-mp-gpus:
     batch_size=auto_batch(2): true
     gradient_accumulation_steps=1: true
     device={device_name}: true
+    # no compile=True: under FSDP it was slower (std -6% lora, -23% full) and very noisy
+    # fused AdamW: one kernel per parameter group instead of a foreach chain
+    optimizer.fused=True: true
   
 llm-full-mp-nodes:
   url: https://huggingface.co/meta-llama/Llama-3.1-70B
@@ -754,6 +772,7 @@ dimenet:
     --use3d: True
     --batch-size: "auto_batch(16)"
     --epochs: 80
+    # (4 workers: -25%, shipping the small PyG batches between processes costs more than collating)
     --num-workers: "auto({n_worker}, 0)"
     --root: "{milabench_data}"
 
