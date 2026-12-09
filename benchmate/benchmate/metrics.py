@@ -104,7 +104,7 @@ class LazyLossPusher(LazyMetricPusher):
 
 
 class CPUTimer:
-    def __init__(self):
+    def __init__(self, *args, **kwargs):
         self._start = None
         self._end = None
 
@@ -403,7 +403,10 @@ class TimedIterator:
 
         try:
             while True:
-                assert self.unique_iterator == id(iterator)
+                # A newer iterator took over (lightning creates the iterator of the next
+                # epoch before closing this one): this one is done
+                if self.unique_iterator != id(iterator):
+                    break
 
                 try:
                     if first_batches:
@@ -436,7 +439,10 @@ class TimedIterator:
                     break
         finally:
             self.multi_call_guard -= 1
-            self.unique_iterator = None
+            # only if no newer iterator was created meanwhile: resetting it would
+            # make the newer one stop right away
+            if self.unique_iterator == id(iterator):
+                self.unique_iterator = None
             self.record_lap("iter_end")
             self._push()
             self._push_total_time_elapsed()
@@ -663,8 +669,16 @@ class ManualTimedIterator(TimedIterator):
         
         if first_batches:
             while first_batches:
-                yield first_batches.pop()
-                
+                data = first_batches.pop()
+                self.accumulation_steps += 1
+                self.acc_batch_size += self.deduce_batch_size(data)
+
+                with lazy_record_timing("work", self.event_fn):
+                    yield data
+
+                if self.should_stop:
+                    break
+
         for data in iterator:
             # we have to compute the batch size now because 
             # step might be call before the execution returns to this  block

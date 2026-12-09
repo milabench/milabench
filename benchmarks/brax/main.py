@@ -14,8 +14,32 @@ from giving import give, given
 os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "False"
 
 import torch  # This is a bit of a trick to make jax use torch's packaged libs
+from benchmate.jax_compat import ensure_device_put_compat
+
+# Newer JAX removes device_put_replicated; brax still calls it.
+ensure_device_put_compat()
+
 from brax import envs
 from brax.training.agents.ppo.train import train
+import jax
+
+
+def resolve_num_envs(batch_size: int, num_minibatches: int) -> int:
+    """Match Brax PPO rollout width with parallel env simulation.
+
+    Brax requires ``batch_size * num_minibatches % num_envs == 0`` and
+    ``num_envs % device_count == 0``. Setting ``num_envs = batch_size *
+    num_minibatches`` satisfies the first constraint; the sizer should pick
+    batch sizes whose product is divisible by the local JAX device count.
+    """
+    num_envs = batch_size * num_minibatches
+    device_count = max(jax.process_count() * jax.local_device_count(), 1)
+    if num_envs % device_count != 0:
+        raise ValueError(
+            f"batch_size={batch_size} * num_minibatches={num_minibatches} "
+            f"= {num_envs} must be divisible by JAX device_count={device_count}"
+        )
+    return num_envs
 
 
 def run():
@@ -85,8 +109,20 @@ def run():
 
     args = parser.parse_args()
 
-    # args.num_envs = (args.batch_size * args.num_minibatches)  
+    args.num_envs = resolve_num_envs(args.batch_size, args.num_minibatches)
+    print(
+        f"brax PPO: batch_size={args.batch_size}, "
+        f"num_minibatches={args.num_minibatches}, num_envs={args.num_envs}"
+    )
 
+    warmup_steps = 20
+    warmup_seen = {"count": 0}
+
+    def progress_fn(step, metrics):
+        if warmup_seen["count"] < warmup_steps:
+            warmup_seen["count"] += 1
+            return
+        give(**metrics)
 
     train(
         environment=envs.get_environment(env_name=args.env),
@@ -96,7 +132,7 @@ def run():
         entropy_cost=args.entropy_cost,
         normalize_observations=True,
         action_repeat=1,
-        progress_fn=lambda n, metrics: give(**metrics),
+        progress_fn=progress_fn,
         num_evals=args.num_evals,
         reward_scaling=args.reward_scaling,
         episode_length=args.episode_length,
@@ -121,3 +157,13 @@ if __name__ == "__main__":
         ).give()
         gv["?eval/episode_reward"].map(lambda reward: -reward.item()).as_("loss").give()
         main()
+
+    # The run is over and its metrics are out: skip interpreter/C++ teardown, where
+    # XLA's runtime threads can abort with "terminate called after throwing an instance
+    # of '@' / FATAL: exception not rethrown" (rc -6) after all 180 rates were logged
+    # (brax, LynxResized_78a1cfcc and 6 times in LynxSizing). Same fix as purejaxrl.
+    import os
+    import sys
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

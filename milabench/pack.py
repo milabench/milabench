@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 import traceback
 from argparse import Namespace as NS
 import functools
@@ -36,8 +38,41 @@ from .utils import (
 def should_use_uv(override):
     if override is not None:
         return override
-    
+
     return option("use_uv", int, 1)
+
+
+def uv_cmd():
+    """Return the argv prefix used to invoke ``uv``.
+
+    ``pip_install`` / ``pip compile`` look up ``uv`` on ``PATH``, but the
+    official installer drops the binary in ``$HOME/.local/bin`` (not on
+    ``PATH`` in Docker), and milabench already vendors ``uv`` as its own
+    dependency. Prefer, in order:
+
+    1. ``$UV`` (slurm scripts set this)
+    2. The ``uv`` next to ``sys.executable`` (milabench's venv)
+    3. ``$HOME/.local/bin/uv`` (astral installer default)
+    4. ``uv`` on ``PATH``
+    5. ``python -m uv`` as a last resort
+    """
+    explicit = os.environ.get("UV")
+    if explicit:
+        return [explicit]
+
+    candidates = [
+        os.path.join(os.path.dirname(sys.executable), "uv"),
+        os.path.join(os.path.expanduser("~"), ".local", "bin", "uv"),
+    ]
+    which = shutil.which("uv")
+    if which:
+        candidates.append(which)
+
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return [candidate]
+
+    return [sys.executable, "-m", "uv"]
 
 def no_build_isolation(build_isolation):
     if option("no_build_isolation", bool, not build_isolation):
@@ -82,7 +117,7 @@ def fetch_system_packages(venv_dir):
 @contextmanager
 def exclude_system_packages(pack, enabled=True):
     """Generate an exclude file to not install packages already on the system
-    
+
     Notes
     -----
 
@@ -95,7 +130,7 @@ def exclude_system_packages(pack, enabled=True):
         return
 
     packages = fetch_system_packages(str(pack.dirs.venv))
-    
+
     if not packages:
         yield []
         return
@@ -114,6 +149,9 @@ def exclude_system_packages(pack, enabled=True):
 def find_pytorch(requirement):
     pip_args = []
 
+    if not XPath(requirement).exists():
+        return pip_args
+
     with open(requirement, "r") as fp:
         for line in fp.readlines():
             if "pytorch.org/whl/" in line:
@@ -121,18 +159,18 @@ def find_pytorch(requirement):
 
             if line.startswith("torch=="):
                 pip_args.append(line.strip())
-    
+
     return pip_args
 
 
 @contextmanager
 def filter_system_packages(pack, requirements_file, enabled=True):
     """"Generate a new requirements file that filter out packages already on the system
-    
+
     Notes
     ----
 
-    This seems like a duplicate of `exclude_system_packages` but it does not work as expected 
+    This seems like a duplicate of `exclude_system_packages` but it does not work as expected
     so we are reduced to filter those packages ourselves
     """
     if not enabled:
@@ -193,12 +231,30 @@ async def install_benchmate(pack: Package):
         installed_benchmate[group] = 1
 
 
-async def install_requires(pack: Package, *extras):
+async def install_requires(pack: Package, *extras, platform_config=None):
     global installed_requires
     group = pack.config.get("install_group", {})
 
     if group not in installed_requires:
-        await pack.pip_install("setuptools", "poetry", "uv", "flit_core", *extras, use_uv_override=False)
+        # Build backends any "no-build-isolation" installs below rely on
+        # already being present (see install_benchmate above) -- installing
+        # them WITHOUT isolation is circular: pip can't satisfy e.g.
+        # maturin's own build-system.requires from a venv that doesn't have
+        # maturin yet ("Cannot import 'maturin'": BackendUnavailable).
+        # Configured via platforms.toml's [build] requires (see
+        # PlatformConfig.build_requires) -- empty/absent if there's no
+        # PlatformConfig in scope (e.g. the legacy, non-TOML install path).
+        #
+        # Plain pip (forced below on some platforms) can also fail to find
+        # a prebuilt wheel for one of these -- e.g. Trillium's pip falls
+        # back to compiling `uv` from source, which fails outright (rustc
+        # ICE during codegen). Default to uv (the same resolver used
+        # everywhere else in milabench) instead of forcing plain pip; it
+        # resolves the same wheel in ~100ms there.
+        build_requires = getattr(platform_config, "build_requires", None) or []
+        packages = [*build_requires, *extras]
+        if packages:
+            await pack.pip_install(*packages, build_isolation=True)
         installed_requires[group] = 1
 
 
@@ -214,7 +270,7 @@ def pip_more_args():
 def pip_compile_extra_args():
     # Wait for 2 weeks before updating packages
     #   This is to mitigate supply chain attack
-    #   
+    #
     #   Disabled by default because
     #       numpy, flashinfer and more are not providing an upload date
     #
@@ -378,13 +434,13 @@ class BasePackage:
         if self.constraints:
             self.constraints.write_text("\n".join(self.config["pip"]["constraints"]))
             args += ["-c", str(self.constraints)]
-       
+
         for line in self.config.get("pip", {}).get("args", []):
             args += line.split(" ")
 
         with exclude_system_packages(self, enabled=should_use_uv(use_uv_override)) as exclude_args:
             if should_use_uv(use_uv_override):
-                pip_install_cmd = ["uv", "pip", "install"] + exclude_args + no_build_isolation(build_isolation) + pip_more_args() + [ "--index-strategy", "unsafe-best-match", *args]
+                pip_install_cmd = uv_cmd() + ["pip", "install"] + exclude_args + no_build_isolation(build_isolation) + pip_more_args() + [ "--index-strategy", "unsafe-best-match", *args]
             else:
                 pip_install_cmd = ["pip", "install"] + no_build_isolation(build_isolation) + pip_more_args() + [*args]
 
@@ -524,8 +580,15 @@ class Package(BasePackage):
         }
 
         env["OMP_NUM_THREADS"] = resolve_placeholder(self, "{cpu_per_gpu}")
-
         env["MILABENCH_CONFIG"] = json.dumps(self.config)
+        # directory of this run (runs/<run_name>), next to the voir .data file
+        env["MILABENCH_DIR_RUN"] = str(self.logdir)
+        # wandb writes its run data in $WANDB_DIR/wandb (default: the cwd, i.e. the benchmark's code folder)
+        env["WANDB_DIR"] = os.environ.get("WANDB_DIR", str(self.logdir))
+
+        # Extra env vars from the system config (already resolved at load time).
+        for k, v in (self.config.get("system") or {}).get("env", {}).items():
+            env[str(k)] = str(v)
 
         if self.phase == "prepare" or self.phase == "run":
             # XDG_CACHE_HOME controls basically all caches (pip, torch, huggingface,
@@ -547,8 +610,11 @@ class Package(BasePackage):
             # across benchmarks
             # data will be data/hub
             env["HF_HOME"] = str(self.dirs.data)
-            env["HF_HUB_CACHE "] = str(self.dirs.data / "hub")
-            env["FLASHINFER_CACHE_DIR "] = str(self.dirs.cache / "flashinfer")
+            env["HF_HUB_CACHE"] = str(self.dirs.data / "hub")
+            env["FLASHINFER_CACHE_DIR"] = str(self.dirs.cache / "flashinfer")
+            # flashinfer >= 0.7 ignores FLASHINFER_CACHE_DIR: it writes <base>/.cache/flashinfer/<version>
+            # with base = FLASHINFER_WORKSPACE_BASE or $HOME (read only on compute nodes)
+            env["FLASHINFER_WORKSPACE_BASE"] = str(self.dirs.cache)
         return env
 
     def full_env(self, env={}):
@@ -582,6 +648,11 @@ class Package(BasePackage):
         """
         assert self.phase == "install"
 
+        # TOML-based dependency path (opt-in)
+        if await self._try_toml_install():
+            await install_benchmate(self)
+            return
+
         #
         # Find pytorch to install
         #   a lot of packages rely on pytorch to be built
@@ -592,7 +663,7 @@ class Package(BasePackage):
             if torch := find_pytorch(reqs):
                 pytorch_version = torch
                 break
-        
+
         #
         # Install build system and pytorch first
         #
@@ -610,6 +681,75 @@ class Package(BasePackage):
 
         # if is_editable_install():
         await install_benchmate(self)
+
+    async def _try_toml_install(self) -> bool:
+        """Attempt TOML-based install. Returns True if handled, False to fall back."""
+        from .dependencies import has_toml_requirements, install_args, load_platform_config, apply_overrides
+
+        if not option("use_toml_deps", int, 1):
+            return False
+
+        benchmark_path = self.dirs.code
+        if not has_toml_requirements(benchmark_path):
+            return False
+
+        ivar = self.config.get("install_variant", None)
+        if ivar == "unpinned":
+            unpinned = True
+        else:
+            unpinned = False
+
+        backend = ivar if ivar and ivar != "unpinned" else self.config.get("system", {}).get("arch", "cuda")
+
+        # CLI overrides come from config (set by --set args)
+        version_overrides = self.config.get("version_overrides", {})
+
+        # Allow --set backend=cu130 to override the backend name
+        if "backend" in version_overrides:
+            from .dependencies.platforms import _normalize_overrides, _BACKEND_PREFIXES
+            normalized = _normalize_overrides(version_overrides)
+            for name in _BACKEND_PREFIXES.values():
+                if name in normalized and name not in version_overrides:
+                    backend = name
+                    break
+
+        try:
+            platform_config = load_platform_config()
+        except FileNotFoundError:
+            return False
+
+        pin_dir = XPath(os.path.dirname(__file__)).parent / ".pin"
+
+        args = install_args(
+            benchmark_path=benchmark_path,
+            platform_config=platform_config,
+            backend=backend,
+            pin_dir=pin_dir,
+            overrides=version_overrides,
+            unpinned=unpinned,
+            install_group=self.config.get("install_group"),
+        )
+
+        try:
+            await install_requires(self, platform_config=platform_config)
+            await self.pip_install(*args.as_pip_args())
+
+            # Apply overrides (replaces bb_after_install.sh)
+            overrides_results = await apply_overrides(
+                benchmark_path=benchmark_path,
+                backend=backend,
+                platform_config=platform_config,
+                overrides=version_overrides,
+            )
+            for override, result in overrides_results:
+                if result and result.returncode != 0:
+                    await self.message(
+                        f"Override for '{override.package}' failed: {result.stderr[:200]}"
+                    )
+        finally:
+            args.cleanup()
+
+        return True
 
     # def ngpu(self):
     #     devices = self.pack.config.get("devices", [])
@@ -686,7 +826,7 @@ class Package(BasePackage):
 
         return await cmd.CmdCommand(
             self,
-            "uv",
+            *uv_cmd(),
             "pip",
             "compile",
             "--emit-index-url",
@@ -756,7 +896,21 @@ class Package(BasePackage):
 
     def resolve_argument(self, name, default):
         """Resolve as single placeholder argument"""
-        placeholder = self.config.get("argv", {}).get(name)
+        argv = self.config.get("argv", {})
+        placeholder = None
+        if isinstance(argv, dict):
+            placeholder = argv.get(name)
+        elif isinstance(argv, list):
+            # list form: [..., "--cpus_per_gpu", "8", ...] or ["--cpus_per_gpu=8"]
+            key = name if name.startswith("-") else f"--{name.lstrip('-')}"
+            for i, a in enumerate(argv):
+                s = str(a)
+                if s == key and i + 1 < len(argv):
+                    placeholder = argv[i + 1]
+                    break
+                if s.startswith(key + "="):
+                    placeholder = s.split("=", 1)[1]
+                    break
         if placeholder:
             return self.resolve_placeholder(placeholder)
         return default

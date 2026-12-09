@@ -1,0 +1,211 @@
+# =============================================================================
+# Experimental benchmarks (Open-Instruct, TorchTitan, vLLM+Ray)
+#
+# Tuned for limited machine time: smokes off after bring-up, small models off,
+# focus on large-model training + MoE serving.
+#
+# Fix-loop status (2026-08-10):
+# Bring-up loop for new torchtitan flavors (mistral/olmo/mixtral/olmoe/gemma/deepseek).
+# Old qwen3-30b disabled; final run enables all passing new flavors + serving/openinstruct.
+# =============================================================================
+
+include:
+  - ../benchmarks/vllm/dev.yaml
+  - ../benchmarks/openinstruct/dev.yaml
+  - ../benchmarks/torchtitan/dev.yaml
+
+# -----------------------------------------------------------------------------
+# Open-Instruct (AllenAI SFT)
+# -----------------------------------------------------------------------------
+
+openinstruct-sft-1b:
+  enabled: false
+  weight: 0.0
+
+openinstruct-sft-3b:
+  enabled: false
+  weight: 0.0
+
+openinstruct-sft-8b:
+  enabled: false
+  weight: 0.0
+
+openinstruct-sft-8b-gpus:
+  enabled: false
+  weight: 0.0
+
+openinstruct-sft-single:
+  enabled: false
+  weight: 0.0
+
+openinstruct-sft-gpus:
+  enabled: false
+  weight: 0.0
+
+openinstruct-sft-70b-gpus:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/openinstruct
+
+# -----------------------------------------------------------------------------
+# vLLM + Ray (single-node smoke + multi-node MoE) — run first
+# -----------------------------------------------------------------------------
+
+vllm-ray-smoke:
+  enabled: false
+  weight: 0.0
+
+serving-moe-kimi-k3-mxfp4-gpus:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/vllm
+
+serving-moe-glm52-fp8-gpus:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/vllm
+
+serving-moe-glm52-mxfp4-gpus:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/vllm
+
+serving-qwen38-27b-fp8-gpus:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/vllm
+
+serving-qwen38-flash-next-fp8-gpus:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/vllm
+
+vllm-moe-kimi-k3-2.8t-mxfp4-nodes:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/vllm
+
+vllm-moe-glm52-744b-bf16-nodes:
+  enabled: false
+  weight: 0.0
+
+vllm-moe-glm52-744b-fp8-nodes:
+  enabled: false
+  weight: 0.0
+
+vllm-moe-qwen38-2.4t-a95b-fp8-nodes:
+  enabled: false
+  weight: 0.0
+
+vllm-single:
+  enabled: false
+  weight: 0.0
+
+vllm-dense-physics-gpus:
+  enabled: false
+  weight: 0.0
+
+vllm-moe-code-gpus:
+  enabled: false
+  weight: 0.0
+
+vllm-whisper-gpus:
+  enabled: false
+  weight: 0.0
+
+# -----------------------------------------------------------------------------
+# TorchTitan (pretrain + SFT)
+# -----------------------------------------------------------------------------
+
+torchtitan-qwen3-4b-pretrain-smoke:
+  enabled: false
+  weight: 0.0
+
+torchtitan-qwen3-4b-sft-smoke:
+  enabled: false
+  weight: 0.0
+
+torchtitan-qwen3-4b-pretrain:
+  enabled: false
+  weight: 0.0
+
+torchtitan-qwen3-4b-sft:
+  enabled: false
+  weight: 0.0
+
+torchtitan-qwen3-30b-pretrain:
+  enabled: false
+  weight: 0.0
+
+torchtitan-qwen3-30b-sft:
+  enabled: false
+  weight: 0.0
+
+torchtitan-glm5-pretrain:
+  enabled: false
+  weight: 0.0
+
+torchtitan-glm5-sft:
+  enabled: false
+  weight: 0.0
+
+torchtitan-mistral-7b-pretrain:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-mistral-7b-sft:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-olmo-7b-pretrain:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-olmo-7b-sft:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-mixtral-8x7b-pretrain:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-mixtral-8x7b-sft:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-olmoe-7b-pretrain:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-olmoe-7b-sft:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-gemma4-26b-pretrain:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-gemma4-26b-sft:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-deepseek-v2-lite-pretrain:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+
+torchtitan-deepseek-v2-lite-sft:
+  enabled: true
+  weight: 1.0
+  definition: ../benchmarks/torchtitan
+

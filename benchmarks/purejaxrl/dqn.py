@@ -15,7 +15,7 @@ import gymnax
 from gymnax.wrappers.purerl import FlattenObservationWrapper, LogWrapper
 import flashbax as fbx
 
-from benchmate.metrics import give_push
+from benchmate.metrics import sumggle_push
 
 
 
@@ -52,9 +52,8 @@ def make_train(config):
     config["NUM_UPDATES"] = config["TOTAL_TIMESTEPS"] // config["NUM_ENVS"]
 
     from benchmate.timings import StepTimer
-    from benchmate.jaxmem import memory_peak_fetcher
-    step_timer = StepTimer(give_push())
-    fetch_memory_peak = memory_peak_fetcher()
+
+    step_timer = StepTimer(sumggle_push())
 
     basic_env, env_params = gymnax.make(config["ENV_NAME"])
     env = FlattenObservationWrapper(basic_env)
@@ -249,7 +248,6 @@ def make_train(config):
                 
                 step_timer.step(delta.item())
                 step_timer.log(returns=returns, loss=loss)
-                step_timer.log(memory_peak=fetch_memory_peak(), units="MiB")
                 step_timer.end()
 
             def _do_callback(_metrics):
@@ -318,8 +316,8 @@ def make_train(config):
 
 @dataclass
 class Arguments:
-    num_envs: int = 10                  # No impact on memory
-    buffer_size: int = 10000            # No impact on memory
+    num_envs: int = 10
+    buffer_size: int = 10000
     buffer_batch_size: int = 128
     total_timesteps: int = 100_000      # No impact on memory
     epsilon_start: float =  1.0
@@ -356,6 +354,12 @@ def main(args: Arguments = None):
     if args is None:
         args = Arguments()
 
+    if args.buffer_batch_size > args.buffer_size:
+        raise ValueError(
+            f"buffer_batch_size={args.buffer_batch_size} must be <= "
+            f"buffer_size={args.buffer_size}"
+        )
+
     config = {
         "NUM_ENVS": args.num_envs,
         "BUFFER_SIZE": args.buffer_size,
@@ -385,10 +389,10 @@ def main(args: Arguments = None):
 
     from benchmate.monitor import bench_monitor
     from benchmate.profiler import jax_profiler
+
     with bench_monitor():
         with jax_profiler():
             outs = jax.block_until_ready(compiled_fn(rngs))
-
 
 if __name__ == "__main__":
     main()

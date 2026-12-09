@@ -1,0 +1,5 @@
+[common]
+dependencies = [
+    "ray",
+    "voir",
+]

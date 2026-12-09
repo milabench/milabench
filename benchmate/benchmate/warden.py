@@ -190,7 +190,7 @@ def children_warden(enabled: bool = True):
 
     def get_children():
         with open(f"/proc/{pid}/task/{pid}/children", "r") as f:
-            return [int(c) for c in f.read().strip().split()]
+            return [int(c) for c in f.read().strip().split() if c]
 
     prev = set(get_children())
 
@@ -198,7 +198,7 @@ def children_warden(enabled: bool = True):
 
     def get_children():
         with open(f"/proc/{pid}/task/{pid}/children", "r") as f:
-            return set([int(c) for c in f.read().strip().split()]) - prev
+            return set(int(c) for c in f.read().strip().split() if c) - prev
 
     def wait_for_children(wait_time=15):
         children = get_children()
@@ -214,7 +214,6 @@ def children_warden(enabled: bool = True):
         return children
 
     children = wait_for_children(1)
-
     if children:
         syslog(f"{len(children)} still alive after end of benchmark")
 
@@ -437,8 +436,12 @@ def destroy(*processes, step=1, timeout=30):
 
 
 @contextmanager
-def process_cleaner(timeout=30, with_gpu_warden=True):
+def process_cleaner(timeout=30, with_gpu_warden=True, enabled=True):
     """Delay signal handling until all the processes have been killed"""
+
+    if not enabled:
+        yield []
+        return 
 
     def kill_everything(processes):
         def _():

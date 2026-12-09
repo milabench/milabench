@@ -1,5 +1,8 @@
 # milabench run --config /home/mila/d/delaunap/scratch/milabench/benchmarks/vllm/dev.yaml --base /tmp/data/ --select vllm-gpus --use-current-env
 
+include:
+  - ../../config/_defaults.yaml
+
 _vllm:
   inherits: _defaults
   definition: .
@@ -72,8 +75,10 @@ vllm-dense-physics-gpus:
 
 vllm-moe-code-gpus:
   inherits: _vllm
+  enabled: true
 
   num_machines: 1
+  max_duration: 3600
   tags:
     - multigpu
 
@@ -87,6 +92,7 @@ vllm-moe-code-gpus:
       --dataset-path: vdaita/edit_10k_char
       --hf-name: vdaita/edit_10k_char
       --num-prompts: 500
+      --ready-check-timeout-sec: 1800
 
   server:
    argv:
@@ -103,6 +109,10 @@ vllm-moe-code-gpus:
       --tool-call-parser: mistral
       --enable-auto-tool-choice: true
       --limit-mm-per-prompt: '{"image":10}'
+      # # Default max len 131072 OOMs/crashes a worker during CUDA-graph capture on TP=8.
+      --max-model-len: 8192
+      --enforce-eager: true
+      --gpu-memory-utilization: 0.85
 
 vllm-whisper-gpus:
   # Does not work, the model seems to never return
@@ -164,3 +174,436 @@ vllm-whisper-gpus:
 #       --dtype: bfloat16
 #       --tensor-parallel-size: "{gpu_count}"
 
+
+# -----------------------------------------------------------------------------
+# Multi-node Ray smoke configs (arch + total params + lowest dtype in the name)
+# Naming: vllm-{arch}-{model}-{params}-{dtype}-nodes
+#   params = total parameter count (e.g. 2.8t, 744b)
+# -----------------------------------------------------------------------------
+
+_vllm_nodes:
+  inherits: _vllm
+  num_machines: 2
+  max_duration: 3600
+  requires_capabilities:
+    - "len(nodes) >= ${..num_machines}"
+  plan:
+    method: njobs
+    n: 1
+  tags:
+    - multigpu
+    - multinode
+  client:
+    argv:
+      --dataset-name: random
+      --num-prompts: 8
+      --max-concurrency: 4
+      --ready-check-timeout-sec: 3600
+  server:
+    argv:
+      --distributed-executor-backend: ray
+      --tensor-parallel-size: "{total_gpu_count}"
+      --gpu-memory-utilization: 0.9
+  ray:
+    env:
+      # vLLM's Ray workers inherit `ray start`'s environment and load plugins on import, before vLLM copies
+      # the engine's env to them: without this, ATOM (installed on ROCm) swaps in its own models there
+      ATOM_DISABLE_VLLM_PLUGIN: "1"
+
+# Same 2-node layout as the big -nodes entries (TP per node x PP across nodes, Ray), on a small
+# dense model: checks the multi-node plumbing in a few minutes.
+vllm-ray-smoke-nodes:
+  inherits: _vllm_nodes
+  max_duration: 1800
+  tags:
+    - smoke
+    - multinode
+  client:
+    argv:
+      --model: meta-llama/Llama-3.1-8B-Instruct
+      --num-prompts: 16
+      --max-concurrency: 8
+      --ready-check-timeout-sec: 1200
+  server:
+    argv:
+      meta-llama/Llama-3.1-8B-Instruct: true
+      --dtype: bfloat16
+      --tensor-parallel-size: "{gpu_count}"
+      --pipeline-parallel-size: "{num_machines}"
+      --max-model-len: 8192
+
+vllm-moe-kimi-k3-2.8t-mxfp4-nodes:
+  inherits: _vllm_nodes
+  # the first run loads the 1.5 TB checkpoint (~50 min with Ray start) and saves the per-rank shards
+  max_duration: 10800
+  tags:
+    - moe
+    - mxfp4
+    - multinode
+  requires_capabilities:
+    - "arch in ('cuda', 'rocm')"
+    - "gpu.get('count', 0) >= 8"
+    - "len(nodes) >= ${..num_machines}"
+  url: https://huggingface.co/moonshotai/Kimi-K3
+  client:
+    argv:
+      --model: moonshotai/Kimi-K3
+      --trust-remote-code: true
+      # same load as serving-moe-kimi-k3-mxfp4-gpus, to compare 1 node vs N
+      --num-prompts: 64
+      --max-concurrency: 64
+  server:
+    argv:
+      moonshotai/Kimi-K3: true
+      --trust-remote-code: true
+      # TP inside a node (xGMI/NVLink), PP across nodes: only the activations
+      # between stages cross the network, not every layer's all-reduce
+      --tensor-parallel-size: "{gpu_count}"
+      --pipeline-parallel-size: "{num_machines}"
+      # text-only benchmark: skip the vision tower and its profiling memory
+      --language-model-only: true
+      # default context is 1M tokens
+      --max-model-len: 16384
+      --max-num-seqs: 64
+      --max-num-batched-tokens: 16384
+      # per-rank weight shards (benchmate.vllm_sharded_loader): the first run loads the 1.5 TB checkpoint
+      # (~1 h, every rank slices every file) and saves them; later runs read only their own shards
+      --load-format: milabench_sharded
+
+vllm-moe-glm52-744b-bf16-nodes:
+  inherits: _vllm_nodes
+  tags:
+    - moe
+    - bf16
+    - multinode
+  url: https://huggingface.co/zai-org/GLM-5.2
+  client:
+    argv:
+      --model: zai-org/GLM-5.2
+  server:
+    argv:
+      zai-org/GLM-5.2: true
+      --dtype: bfloat16
+      --enable-auto-tool-choice: true
+      --tool-call-parser: glm47
+      --reasoning-parser: glm45
+
+vllm-moe-glm52-744b-fp8-nodes:
+  inherits: _vllm_nodes
+  tags:
+    - moe
+    - fp8
+    - multinode
+  url: https://huggingface.co/zai-org/GLM-5.2-FP8
+  client:
+    argv:
+      --model: zai-org/GLM-5.2-FP8
+  server:
+    argv:
+      zai-org/GLM-5.2-FP8: true
+      --kv-cache-dtype: fp8
+      --enable-auto-tool-choice: true
+      --tool-call-parser: glm47
+      --reasoning-parser: glm45
+
+vllm-moe-qwen38-2.4t-a95b-fp8-nodes:
+  inherits: _vllm_nodes
+  tags:
+    - moe
+    - fp8
+    - multinode
+  url: https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B-FP8
+  client:
+    argv:
+      --model: Qwen/Qwen3.8-2.4T-A95B-FP8
+  server:
+    argv:
+      Qwen/Qwen3.8-2.4T-A95B-FP8: true
+      --max-model-len: 262144
+      --kv-cache-dtype: fp8
+      --enable-auto-tool-choice: true
+      --tool-call-parser: qwen3_coder
+      --reasoning-parser: qwen3
+
+# -----------------------------------------------------------------------------
+# Single-node Ray bring-up with a modern LLM (Llama-3.1-8B-Instruct)
+# -----------------------------------------------------------------------------
+
+vllm-ray-smoke:
+  inherits: _vllm
+  enabled: true
+  num_machines: 1
+  max_duration: 1800
+  tags:
+    - smoke
+    - ray
+    - multigpu
+  plan:
+    method: njobs
+    n: 1
+  client:
+    argv:
+      --model: meta-llama/Llama-3.1-8B-Instruct
+      --served-model-name: model
+      --dataset-name: random
+      --num-prompts: 16
+      --max-concurrency: 8
+      --ready-check-timeout-sec: 1200
+      --label: milabench
+      --backend: openai
+  server:
+    argv:
+      meta-llama/Llama-3.1-8B-Instruct: true
+      --served-model-name: model
+      --dtype: bfloat16
+      # TP=1 smoke first: TP=2 mp loads but EngineCore was cancelled mid-ready under
+      # overlapping kills; Ray workers don't inherit the glibc-2.38 python wrapper.
+      --tensor-parallel-size: 1
+      --gpu-memory-utilization: 0.7
+
+# -----------------------------------------------------------------------------
+# Arch-specific serving stacks (same benchmark name, vendor-optimal server)
+# -----------------------------------------------------------------------------
+
+_serving:
+  inherits: _vllm
+  group: serving
+
+  client:
+    argv:
+      --dataset-name: random
+      --request-rate: inf
+      --label: milabench
+      --backend: openai
+      --ready-check-timeout-sec: 3600
+      --trust-remote-code: true
+
+serving-moe-kimi-k3-mxfp4-gpus:
+  inherits: _serving
+  enabled: true
+  num_machines: 1
+  max_duration: 3600
+  tags:
+    - multigpu
+    - moe
+    - mxfp4
+  plan:
+    method: njobs
+    n: 1
+  requires_capabilities:
+    - "arch in ('cuda', 'rocm')"
+    - "gpu.get('count', 0) >= 8"
+  url: https://huggingface.co/moonshotai/Kimi-K3
+
+  client:
+    argv:
+      --num-prompts: 64
+      --max-concurrency: 64
+
+  variants:
+    cuda:
+      server:
+        backend: vllm
+        argv:
+          moonshotai/Kimi-K3: true
+          --trust-remote-code: true
+          --tensor-parallel-size: "{gpu_count}"
+          --max-model-len: 16384
+          --gpu-memory-utilization: 0.9
+      client:
+        argv:
+          --model: moonshotai/Kimi-K3
+
+    rocm:
+      server:
+        backend: atom
+        argv:
+          --model: moonshotai/Kimi-K3
+          -tp: "{gpu_count}"
+          --kv_cache_dtype: fp8
+          --trust-remote-code: true
+          --max-model-len: 16384
+          --max-num-seqs: 64
+          --max-num-batched-tokens: 16384
+          --gpu-memory-utilization: 0.93
+          --block-size: 128
+          --no-enable_prefix_caching: true
+          --enforce-eager: true
+          --online_quant_config: '{"global_quant_config":"ptpc_fp8","exclude_layer":["lm_head","model.embed_tokens","*self_attn.[qkv]_conv1d*","*self_attn.f_b_proj*","*block_sparse_moe.experts*","*block_sparse_moe.routed_expert_*","*vision_tower*","*mm_projector*"]}'
+      client:
+        argv:
+          --model: moonshotai/Kimi-K3
+
+# GLM-5.2 IndexShare (ATOM on ROCm — see ROCm/ATOM recipes/GLM-5.md)
+serving-moe-glm52-fp8-gpus:
+  inherits: _serving
+  enabled: true
+  num_machines: 1
+  max_duration: 3600
+  tags:
+    - multigpu
+    - moe
+    - fp8
+    - indexshare
+  plan:
+    method: njobs
+    n: 1
+  requires_capabilities:
+    - "arch in ('cuda', 'rocm')"
+    - "gpu.get('count', 0) >= 8"
+  url: https://huggingface.co/zai-org/GLM-5.2-FP8
+  env:
+    AITER_QUICK_REDUCE_QUANTIZATION: INT4
+    AITER_USE_FLYDSL_MOE_SORTING: '1'
+
+  client:
+    argv:
+      --num-prompts: 640
+      --max-concurrency: 64
+
+  variants:
+    cuda:
+      server:
+        backend: vllm
+        argv:
+          zai-org/GLM-5.2-FP8: true
+          --tensor-parallel-size: "{gpu_count}"
+          --kv-cache-dtype: fp8
+          --enable-auto-tool-choice: true
+          --tool-call-parser: glm47
+          --reasoning-parser: glm45
+      client:
+        argv:
+          --model: zai-org/GLM-5.2-FP8
+
+    rocm:
+      server:
+        backend: atom
+        argv:
+          --model: zai-org/GLM-5.2-FP8
+          -tp: "{gpu_count}"
+          --kv_cache_dtype: fp8
+          --no-enable_prefix_caching: true
+          --max-num-seqs: 64
+          --max-num-batched-tokens: 16384
+          --enforce-eager: true
+          --online_quant_config: '{"global_quant_config":"ptpc_fp8","layer_quant_config":{"model.layers.*.mlp.experts":"per_block_fp8"},"exclude_layer":["lm_head","model.embed_tokens","*.mlp.gate"]}'
+      client:
+        argv:
+          --model: zai-org/GLM-5.2-FP8
+
+# GLM-5.2 IndexShare MXFP4 (ATOM on MI355 — ROCm/ATOM recipes/GLM-5.md)
+serving-moe-glm52-mxfp4-gpus:
+  inherits: _serving
+  enabled: true
+  num_machines: 1
+  max_duration: 3600
+  tags:
+    - multigpu
+    - moe
+    - mxfp4
+    - indexshare
+  plan:
+    method: njobs
+    n: 1
+  requires_capabilities:
+    - "arch == 'rocm'"
+    - "gpu.get('count', 0) >= 8"
+  url: https://huggingface.co/amd/GLM-5.2-MXFP4
+  env:
+    AITER_QUICK_REDUCE_QUANTIZATION: INT4
+    AITER_USE_FLYDSL_MOE_SORTING: '1'
+
+  client:
+    argv:
+      --num-prompts: 640
+      --max-concurrency: 64
+
+  variants:
+    rocm:
+      server:
+        backend: atom
+        argv:
+          --model: amd/GLM-5.2-MXFP4
+          -tp: "{gpu_count}"
+          --kv_cache_dtype: fp8
+          --no-enable_prefix_caching: true
+          --max-num-seqs: 64
+          --max-num-batched-tokens: 16384
+          --enforce-eager: true
+          --online_quant_config: '{"global_quant_config":"ptpc_fp8","exclude_layer":["lm_head","model.embed_tokens","*.mlp.gate","*expert*"]}'
+      client:
+        argv:
+          --model: amd/GLM-5.2-MXFP4
+
+# Qwen3.8 dense + MoE single-node serving
+serving-qwen38-27b-fp8-gpus:
+  inherits: _serving
+  enabled: true
+  num_machines: 1
+  max_duration: 3600
+  tags:
+    - multigpu
+    - dense
+    - fp8
+  plan:
+    method: njobs
+    n: 1
+  url: https://huggingface.co/Qwen/Qwen3.8-27B-FP8
+
+  client:
+    argv:
+      --model: Qwen/Qwen3.8-27B-FP8
+      --num-prompts: 640
+      --max-concurrency: 64
+
+  server:
+    argv:
+      Qwen/Qwen3.8-27B-FP8: true
+      --tensor-parallel-size: "{gpu_count}"
+      --max-model-len: 262144
+      --kv-cache-dtype: fp8
+      --enable-auto-tool-choice: true
+      --tool-call-parser: qwen3_coder
+      --reasoning-parser: qwen3
+
+serving-qwen38-flash-next-fp8-gpus:
+  inherits: _serving
+  enabled: true
+  num_machines: 1
+  max_duration: 3600
+  tags:
+    - multigpu
+    - moe
+    - fp8
+  plan:
+    method: njobs
+    n: 1
+  url: https://huggingface.co/Qwen/Qwen3.8-Flash-Next-FP8
+
+  client:
+    argv:
+      --model: Qwen/Qwen3.8-Flash-Next-FP8
+      --num-prompts: 640
+      --max-concurrency: 64
+
+  server:
+    argv:
+      Qwen/Qwen3.8-Flash-Next-FP8: true
+      # moe/shared_expert_intermediate_size = 640: TP=8 shards it to 80, not a
+      # multiple of the FP8 block (128). Replicate attention, split the experts.
+      --tensor-parallel-size: 1
+      --data-parallel-size: "{gpu_count}"
+      --enable-expert-parallel: true
+      --max-model-len: 262144
+      --kv-cache-dtype: fp8
+      --enable-auto-tool-choice: true
+      --tool-call-parser: qwen3_coder
+      --reasoning-parser: qwen3
+
+  variants:
+    rocm:
+      server:
+        argv:
+          # vLLM's AMD Qwen4Exp QSA attention requires a BF16 main KV cache
+          --kv-cache-dtype: auto

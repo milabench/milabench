@@ -11,6 +11,10 @@ on:
         description: "Comma-separated tags to exclude (e.g. multinode,gated)"
         default: "multinode"
         type: string
+      select:
+        description: "Run a single benchmark by name (leave empty to run all)"
+        default: ""
+        type: string
       dockerfile:
         description: "Dockerfile to use (e.g. Dockerfile-cuda, Dockerfile-ngc)"
         default: "Dockerfile-cuda"
@@ -37,6 +41,7 @@ env:
   MILABENCH_CONFIG_DOCKER: /milabench/milabench/config/${{ inputs.config || 'ci.yaml' }}
   MILABENCH_SYSTEM: /opt/milabench/data/system.yaml
   EXCLUDE_TAGS: ${{ inputs.exclude_tags || 'multinode' }}
+  MILABENCH_SELECT: ${{ inputs.select || '' }}
 
 concurrency:
   group: "ci-${{ github.workflow }}-${{ github.ref }}"
@@ -64,14 +69,19 @@ jobs:
           python-version: "3.12"
 
       - name: Install milabench
-        run: pip install .
+        run: pip install ".[cuda]"
 
       - name: Compute benchmark groups
         id: groups
         run: |
-          matrix=$(python -m milabench.cli.ci \
+          select_flag=""
+          if [ -n "$MILABENCH_SELECT" ]; then
+            select_flag="--select $MILABENCH_SELECT"
+          fi
+          matrix=$(milabench tools ci \
             --config "$MILABENCH_CONFIG" \
-            --exclude-tags "$EXCLUDE_TAGS")
+            --exclude_tags "$EXCLUDE_TAGS" \
+            $select_flag)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "Groups: $matrix"
 
@@ -81,7 +91,7 @@ jobs:
   # ------------------------------------------------------------------
   bench:
     needs: groups
-    runs-on: [self-hosted]
+    runs-on: [self-hosted, gpu]
     name: bench/${{ matrix.group.name }}
 
     strategy:
@@ -130,7 +140,7 @@ jobs:
       #   run: |
       #     pip install -e .
       #     pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
-      #     UV_TORCH_BACKEND=cu130 MILABENCH_GPU_ARCH=cuda milabench pin --from-scratch --variant cuda
+      #     UV_TORCH_BACKEND=cu130 MILABENCH_GPU_ARCH=cuda milabench tools pin --from-scratch --variant cuda
 
       - name: Detect Dockerfile
         id: arch
@@ -242,17 +252,17 @@ jobs:
           python-version: "3.12"
 
       - name: Install milabench
-        run: pip install .
+        run: pip install ".[cuda]"
 
       - name: Generate report and publish
         env:
           MILABENCH_PUBLISH_KEY: ${{ secrets.MILABENCH_PUBLISH_KEY }}
-          MILABENCH_DASHBOARD_URL: ${{ vars.MILABENCH_DASHBOARD_URL || 'https://www.milabench.com' }}
+          MILABENCH_DASHBOARD_URL: ${{ vars.MILABENCH_DASHBOARD_URL || 'https://app-milabench-dev-api.azurewebsites.net' }}
         run: |
           milabench report \
             --runs "$MILABENCH_BASE/runs/${{ github.sha }}" \
             --consolidate \
-            --run-name "${{ github.sha }}" \
+            --run_name "${{ github.sha }}" \
             --publish "$MILABENCH_PUBLISH_KEY"
 
   # ------------------------------------------------------------------

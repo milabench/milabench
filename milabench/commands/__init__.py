@@ -3,24 +3,79 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 from copy import deepcopy
 from hashlib import md5
 from typing import Dict, Generator, List, Tuple
 from contextlib import contextmanager
 import warnings
 
-from voir.instruments.gpu import get_gpu_info
-
 from .. import pack
+from ..alt_async import destroy
 from ..fs import XPath
 from ..merge import merge
 from ..utils import select_nodes
-from .executors import execute_command
+from .executors import execute_command, get_or_create_warden
 from ..system import option, DockerConfig
 
+def max_node_count(config):
+    """How many system nodes this pack should occupy.
+
+    Uses ``num_machines`` (default 1). ``max_nodes`` overrides it.
+    Capped by the number of nodes in the system config.
+    """
+    all_nodes = (config.get("system") or {}).get("nodes") or []
+    requested = config.get("max_nodes")
+    if requested is None:
+        requested = config.get("num_machines", 1)
+    try:
+        requested = int(requested)
+    except (TypeError, ValueError):
+        requested = 1
+    return max(1, min(requested, len(all_nodes) or 1))
+    
 
 def clone_with(cfg, new_cfg):
     return merge(deepcopy(cfg), new_cfg)
+
+
+def count_command_errors(result):
+    """Count how many errors are represented by a child command's result.
+
+    A child ``Command.execute()`` does not return a uniform type: leaf
+    commands go through ``execute_command`` which returns a *list* (of
+    ``asyncio.Task`` when ``timeout=True`` or of gathered results otherwise),
+    while aggregate commands (``ListCommand``/``SequenceCommand``) return an
+    ``int`` error count. ``asyncio.gather(..., return_exceptions=True)`` can
+    also hand us a raised ``BaseException`` directly.
+
+    This normalizes all of those into an error count so callers can simply do
+    ``error_count += count_command_errors(result)`` without blowing up with a
+    ``TypeError`` (e.g. ``int([...])``).
+    """
+    if result is None:
+        return 0
+
+    if isinstance(result, BaseException):
+        return 1
+
+    if isinstance(result, asyncio.Future):
+        if result.cancelled():
+            return 1
+        if result.exception() is not None:
+            return 1
+        return count_command_errors(result.result())
+
+    if isinstance(result, bool):
+        return int(result)
+
+    if isinstance(result, (int, float)):
+        return int(result)
+
+    if isinstance(result, (list, tuple, set)):
+        return sum(count_command_errors(item) for item in result)
+
+    return 0
 
 
 class Command:
@@ -132,9 +187,9 @@ class Command:
     def argv(self):
         raise NotImplementedError()
 
-    async def execute(self, phase="run", timeout=False, timeout_delay=600, **kwargs):
+    async def execute(self, phase="run", timeout=False, timeout_delay=600, warden=None, **kwargs):
         """Execute all the commands and return the aggregated results"""
-        return await execute_command(self, phase, timeout, timeout_delay, **kwargs)
+        return await execute_command(self, phase, timeout, timeout_delay, warden=warden, **kwargs)
 
     def __repr__(self) -> str:
         typename = f"{type(self).__name__}"
@@ -211,6 +266,34 @@ class ListCommand(Command):
         for exec in self._executors:
             exec.set_run_options(**kwargs)
         return self
+
+    async def execute(
+        self, phase="run", timeout=False, timeout_delay=600,
+        warden=None, resource_cleaner=True, with_gpu_warden=True, **kwargs
+    ):
+        """Run each child plan in parallel via its own ``execute()``.
+
+        A single warden is shared across all children (see
+        ``get_or_create_warden``) so that one child's cleanup does not kill
+        another child's still-running processes.
+        """
+        run_kwargs = {
+            **self._kwargs,
+            **kwargs,
+            "phase": phase,
+            "timeout": timeout,
+            "timeout_delay": timeout_delay,
+        }
+        with get_or_create_warden(warden, with_gpu_warden=with_gpu_warden, resource_cleaner=resource_cleaner) as warden:
+            tasks = [
+                asyncio.create_task(executor.execute(**run_kwargs, warden=warden))
+                for executor in self.executors
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        error_count = 0
+        for result in results:
+            error_count += count_command_errors(result)
+        return error_count
 
     def copy(self, pack):
         """Copy the execution plan but use a different pack"""
@@ -317,29 +400,122 @@ class WrapperCommand(SingleCmdCommand):
         return [*self.wrapper_argv]
 
 
+def _env_assignment(token: str):
+    """Return ``(key, value)`` if *token* is a POSIX env assignment, else ``None``."""
+    if "=" not in token:
+        return None
+    key, value = token.split("=", 1)
+    if key and key.isidentifier():
+        return key, value
+    return None
+
+
+def _merge_env(dst: dict, updates, *, source: str) -> None:
+    """Fold *updates* into *dst*; later sources win, duplicates collapse.
+
+    Insertion order is preserved (first seen). A warning is emitted only when
+    the new value actually differs.
+    """
+    if not updates:
+        return
+    items = updates.items() if hasattr(updates, "items") else updates
+    for key, value in items:
+        key = str(key)
+        value = str(value)
+        if key in dst and dst[key] != value:
+            warnings.warn(
+                f"WorkingDir: {source} overrides {key}={dst[key]!r} with {value!r}",
+                UserWarning,
+                stacklevel=3,
+            )
+        dst[key] = value
+
+
 class WorkingDir(WrapperCommand):
     """Wrap a command to change the working directory or force environment variables.
     
     This wrapper is usefull for commands that executes remotely or inside a container where
     the environment or the working directory might be changed by the SSH command or the container.
+
+    The inherited environment is kept; only the variables milabench sets are
+    passed explicitly. GPU placement vars such as ``CUDA_VISIBLE_DEVICES``
+    (set by ``PerGPU`` on the pack *after* this wrapper is constructed) must be
+    read from the current pack at argv time, not baked in ``__init__``.
     """
     #  Maybe we should wrap ALL the commands with it so it can be invariant for how it is executed 
     #  and we don't have to worry about it
 
     def __init__(self, cmd: Command, **kwargs):
-        args = [
+        super().__init__(cmd, **kwargs)
+
+    def _argv(self, **kwargs) -> List:
+        del kwargs
+        pack = self.pack
+        env = {}
+        extras = []
+
+        # Must match Package.make_env: HF_HOME is the data dir in prepare and
+        # run, otherwise HF caches written at prepare time are not found here.
+        _merge_env(
+            env,
+            {
+                "XDG_CACHE_HOME": str(pack.dirs.cache),
+                "HF_HOME": str(pack.dirs.data),
+                "TORCH_HOME": str(pack.dirs.cache),
+            },
+            source="cache dirs",
+        )
+        gloo_ifname = option("network.gloo_ifname", str, None)
+        nccl_ifname = option("network.nccl_ifname", str, None)
+        if gloo_ifname:
+            _merge_env(env, {"GLOO_SOCKET_IFNAME": gloo_ifname}, source="network.gloo_ifname")
+        if nccl_ifname:
+            _merge_env(env, {"NCCL_SOCKET_IFNAME": nccl_ifname}, source="network.nccl_ifname")
+
+        # System env (resolved at system-config load; also applied via pack.make_env).
+        _merge_env(env, (pack.config.get("system") or {}).get("env"), source="system.env")
+
+        # Bench / PerGPU env (CUDA_VISIBLE_DEVICES, NCCL overrides, ...).
+        _merge_env(env, pack.config.get("env"), source="pack.env")
+
+        # Variables the pack relies on (MILABENCH_DIR_*, MILABENCH_CONFIG, ...),
+        # without overriding anything set above.
+        for key, value in pack.make_env().items():
+            env.setdefault(str(key), str(value))
+
+        # The nox session env is a full copy of os.environ: only forward what
+        # the venv changes (VIRTUAL_ENV, PATH), not the whole inherited env.
+        session_env = pack.core._nox_session.env
+        for key in ("VIRTUAL_ENV", "PATH"):
+            if key in session_env:
+                env.setdefault(key, str(session_env[key]))
+        for key, value in session_env.items():
+            if os.environ.get(key) != value:
+                env.setdefault(str(key), str(value))
+
+        # DATA_FD for use_stdout(); without it voir falls back to fd 3 (EBADF).
+        # Smuggle through stdout.
+        if self.options.get("use_stdout"):
+            env.setdefault("DATA_FD", "1")
+            env.setdefault("PYTHONUNBUFFERED", "1")
+
+        # Allow callers (e.g. TorchtitanSrun.main_executor) to append extra
+        # NAME=VALUE tokens after construction.
+        for token in self.wrapper_argv:
+            token = str(token)
+            assignment = _env_assignment(token)
+            if assignment is None:
+                extras.append(token)
+            else:
+                _merge_env(env, [assignment], source="wrapper_argv")
+
+        return [
             "env",
-            "-C", str(cmd.pack.working_directory),
-            "-",
-            # We can also force environment variables
-            f"XDG_CACHE_HOME={str(cmd.pack.dirs.cache)}",
-            f"HF_HOME={str(cmd.pack.dirs.cache)}",
-            f"TORCH_HOME={str(cmd.pack.dirs.cache)}",
-            "GLOO_SOCKET_IFNAME=enP7s7",
-            "NCCL_SOCKET_IFNAME=enP7s7",
-            #  "TORCH_DISTRIBUTED_DEBUG=DETAIL"
+            "-C",
+            str(pack.working_directory),
+            *(f"{k}={v}" for k, v in env.items()),
+            *extras,
         ]
-        super().__init__(cmd, *args)
 
 
 def is_inside_docker():
@@ -419,6 +595,17 @@ class DockerRunCommand(WrapperCommand):
                 argv.append(f"{var}={self.as_container_path(env[var])}")
 
         return self.config.command(argv)
+
+
+# pack.make_env entries forwarded to the remote node by SSHCommand (paths only, no secrets)
+SSH_FORWARDED_ENV = (
+    "XDG_CACHE_HOME",
+    "TORCH_HOME",
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "FLASHINFER_CACHE_DIR",
+    "FLASHINFER_WORKSPACE_BASE",
+)
 
 
 class SSHCommand(WrapperCommand):
@@ -528,6 +715,20 @@ class SSHCommand(WrapperCommand):
         #         "-",
         #         f"XDG_CACHE_HOME={str(self.pack.dirs.cache)}",
         #     ]
+
+        # Non-interactive SSH sessions skip most of ~/.bashrc (e.g. NCCL_IB_HCA
+        # set after the interactive guard), so forward system.env explicitly
+        system_env = dict((self.pack.config.get("system") or {}).get("env") or {})
+
+        # Cache locations set by pack.make_env for local runs: without them the remote process
+        # falls back to $HOME (read only on compute nodes, e.g. flashinfer >= 0.7 then fails to
+        # import: diffusion-nodes) and looks for the models outside of the prepared data folder.
+        for k in SSH_FORWARDED_ENV:
+            if k in env and k not in system_env:
+                system_env[k] = env[k]
+
+        if system_env:
+            envs = ["env", *(shlex.quote(f"{k}={v}") for k, v in system_env.items())]
 
         argv.extend(["-oPasswordAuthentication=no"])
         argv.extend(["-p", str(self.port)])
@@ -749,12 +950,11 @@ class ForeachNode(ListCommand):
 
         config = self.executor.pack.config
 
-        max_num = config.get("num_machines", 1)
-        self.nodes = select_nodes(config["system"]["nodes"], max_num)
+        self.nodes = select_nodes(config["system"]["nodes"], max_node_count(config))
         key = config["system"].get("sshkey")
 
         # useless in single node setups
-        if len(self.nodes) == 1 or max_num == 1:
+        if len(self.nodes) == 1:
             return [self.single_node()]
 
         for rank, node in enumerate(self.nodes):
@@ -798,112 +998,8 @@ class ForeachNode(ListCommand):
         return copy
 
 
-# # Start head node
-# echo "Starting head node"
-# srun -J "head ray node-step-%J" -N 1 --ntasks-per-node=1  -c $(( SLURM_CPUS_PER_TASK/2 )) -w ${HEAD_HOSTNAME} apptainer exec ${APPTAINER_ARGS} ${SIF_IMAGE} ${RAY_CMD_HEAD} &
-# sleep 10
-# echo "Starting worker node"
-# srun -J "worker ray node-step-%J" -N $(( SLURM_NNODES-1 ))
-#  --ntasks-per-node=1 -c ${SLURM_CPUS_PER_TASK} -x ${HEAD_HOSTNAME}  apptainer exec ${APPTAINER_ARGS} ${SIF_IMAGE} ${RAY_CMD_WORKER} &
-# sleep 30
-# # Start server on head to serve the model
-# echo "Starting server"
-# apptainer exec  ${APPTAINER_ARGS} ${SIF_IMAGE} vllm serve ${HF_MODEL} --tensor-parallel-size ${TENSOR_PARALLEL_SIZE} --pipeline-parallel-size ${PIPELINE_PARALLEL_SIZE}
-
-
-class RayMultiNode(ListCommand):
-    def __init__(self, executor: Command, use_docker=True, **kwargs) -> None:
-        super().__init__(None, **kwargs)
-        self.options.update(kwargs)
-        self.executor = executor
-        self.base_tags = self.executor.pack.config["tag"]
-        self.use_docker = use_docker
-
-
-    def newpack(self, name, node, logs=False) -> "BasePackage":
-        """Make a new environment/config for the run"""
-        config = self.executor.pack.config
-        tags = [*self.base_tags, name, node["name"]]
-
-        # Workers do not send training data
-        # tag it as such so validation can ignore this pack
-        if not logs:
-            tags.append("nolog")
-
-        run = clone_with(config, {"tag": tags})
-        return self.executor.pack.copy(run)
-
-    def headnode(self, node, key, port):
-        """Ray Head node, starts on rank 0"""
-        # ray start --block --head --port=${RANDOM_PORT}
-        cmd = WrapperCommand(self.newpack("head", node), "ray", "start", "--block", "--head", f"--port={port}")
-
-        return SSHCommand(
-            host=node_address(node),
-            user=node["user"],
-            key=key,
-            port=node.get("sshport", 22),
-            executor=cmd,
-            **options
-        )
-    
-    def worknode(self, node, key, main_ip, main_port):
-        """Ray work node, starts on other ranks"""
-        # 
-        cmd = WrapperCommand(self.newpack("worker", node), "ray", "start", "--block", f"--address={main_ip}:{main_port}")
-
-        return SSHCommand(
-            host=node_address(node),
-            user=node["user"],
-            key=key,
-            port=node.get("sshport", 22),
-            executor=cmd,
-            **options
-        )
-
-    def workload(self, main):
-        """Rank 0 workload that will leverage the ray cluster"""
-
-        # vllm serve ${HF_MODEL} --tensor-parallel-size ${TENSOR_PARALLEL_SIZE} --pipeline-parallel-size ${PIPELINE_PARALLEL_SIZE}
-        cmd =  WrapperCommand(
-            self.newpack("head", node, logs=True), 
-            "vllm", "serve", 
-            "--tensor-parallel-size", f"{TENSOR_PARALLEL_SIZE}", 
-            "--pipeline-parallel-size", f"{PIPELINE_PARALLEL_SIZE}"
-        )
-       
-        return SSHCommand(
-            host=node_address(node),
-            user=node["user"],
-            key=key,
-            port=node.get("sshport", 22),
-            executor=cmd,
-            **options
-        )
-
-    @property
-    def executors(self):
-        config = self.executor.pack.config
-        key = config["system"].get("sshkey")
-        max_num = config.get("num_machines", 1)
-
-        nodes = select_nodes(config["system"]["nodes"], max_num)
-        
-        main = nodes[0]
-        workers = nodes[1:]
-
-        main_port = 29400
-        main_ip = main["ip"]
-
-        init = self.headnode(main, key, main_port)
-
-        workers = [
-            self.worknode(w, key, main_ip, main_port) for w in workers[1:]
-        ]
-
-        work = self.workload(main, key)
-
-        return [init] + workers + [work]
+# Ray on Slurm: milabench.commands.ray.RayCluster (lazy export via __getattr__)
+# ray start --head; srun -x main -- ray start --address=...; wait; <workload>; ray stop
 
 
 class TorchrunAllNodes(ForeachNode):
@@ -912,8 +1008,7 @@ class TorchrunAllNodes(ForeachNode):
     @staticmethod
     def make_base_executor(cls, executor, *args, **kwargs):
         config = executor.pack.config
-        max_num = config.get("num_machines", 1)
-        nodes = select_nodes(config["system"]["nodes"], max_num)
+        nodes = select_nodes(config["system"]["nodes"], max_node_count(config))
 
         main = nodes[0]
 
@@ -1078,7 +1173,11 @@ class SequenceCommand(ListCommand):
         **kwargs: kwargs to be passed to the `pack.execute()`
     """
 
-    async def execute(self, **kwargs):
+    async def execute(self, warden=None, resource_cleaner=True, with_gpu_warden=True, **kwargs):
+        """Run each child plan in sequence, sharing a single warden across
+        them (see ``get_or_create_warden``) so cleanup only happens once,
+        after the whole sequence completes.
+        """
         error_count = 0
 
         def on_message(msg):
@@ -1093,14 +1192,124 @@ class SequenceCommand(ListCommand):
         loop = asyncio.get_running_loop()
         loop._callbacks.append(on_message)
 
-        for executor in self.executors:
-            await executor.execute(**{**self._kwargs, **kwargs})
+        with get_or_create_warden(warden, with_gpu_warden=with_gpu_warden, resource_cleaner=resource_cleaner) as warden:
+            for executor in self.executors:
+                await executor.execute(**{**self._kwargs, **kwargs}, warden=warden)
 
-            if error_count > 0:
-                break
+                if error_count > 0:
+                    break
 
         loop._callbacks.remove(on_message)
         return error_count
+
+
+class Service(ListCommand):
+    """Run *workload* while *service* runs in the background.
+
+    The service is started first; the workload starts once ``ready()`` succeeds.
+    If the service exits before the workload is done, the workload is stopped.
+    Whatever happens, the service is stopped once the workload is done: the
+    workload does not need to know about it (no trailing stop step that a failed
+    ``SequenceCommand`` would skip).
+
+    Arguments:
+        service: long running `Command` (e.g. an inference server)
+        workload: `Command` using the service
+        ready: async callable returning True once the service can be used,
+               defaults to ``service.ready`` when the service has one
+        stop: optional `Command` run at teardown, for processes milabench
+              cannot signal directly (e.g. started through srun/ssh)
+        ready_timeout: seconds to wait for ``ready()``
+    """
+
+    def __init__(self, service: Command, workload: Command, ready=None, stop: Command = None,
+                 ready_timeout=3600, poll_interval=5, **kwargs) -> None:
+        super().__init__(service, workload, **kwargs)
+        self.service = service
+        self.workload = workload
+        self.stop = stop
+        self.ready = ready or getattr(service, "ready", None)
+        self.ready_timeout = ready_timeout
+        self.poll_interval = poll_interval
+
+    @property
+    def pack(self):
+        # the workload owns the benchmark's metrics
+        return self.workload.pack
+
+    async def wait_ready(self, service_task) -> str | None:
+        """Wait for the service, return why it is not usable or None if it is"""
+        if self.ready is None:
+            return None
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.ready_timeout
+        while True:
+            if service_task.done():
+                return "service exited before being ready"
+            if await self.ready():
+                return None
+            if loop.time() > deadline:
+                return f"service not ready after {self.ready_timeout}s"
+            await asyncio.wait({service_task}, timeout=self.poll_interval)
+
+    async def service_error(self, message):
+        pack = self.workload.pack
+        await pack.send(event="config", data=pack.config)
+        await pack.send(event="error", data={"type": "ServiceError", "message": message})
+
+    async def execute(
+        self, phase="run", timeout=False, timeout_delay=600,
+        warden=None, resource_cleaner=True, with_gpu_warden=True, **kwargs
+    ):
+        run_kwargs = {
+            **self._kwargs,
+            **kwargs,
+            "phase": phase,
+            "timeout": timeout,
+            "timeout_delay": timeout_delay,
+        }
+        error_count = 0
+        with get_or_create_warden(warden, with_gpu_warden=with_gpu_warden, resource_cleaner=resource_cleaner) as warden:
+            service_task = asyncio.create_task(self.service.execute(**run_kwargs, warden=warden))
+            try:
+                if reason := await self.wait_ready(service_task):
+                    await self.service_error(reason)
+                    return 1
+
+                workload_task = asyncio.create_task(self.workload.execute(**run_kwargs, warden=warden))
+                done, _ = await asyncio.wait({service_task, workload_task}, return_when=asyncio.FIRST_COMPLETED)
+
+                if workload_task not in done:
+                    await self.workload.pack.message("The service exited: stopping the workload")
+                    for pack in self.workload.packs():
+                        destroy(*[proc for proc in pack.processes if proc.poll() is None])
+
+                error_count = count_command_errors(await workload_task)
+                if workload_task not in done:
+                    error_count = max(1, error_count)
+            finally:
+                if self.stop is not None:
+                    await self.stop.execute(**run_kwargs, warden=warden)
+                for pack in self.service.packs():
+                    destroy(*[proc for proc in pack.processes if proc.poll() is None])
+                try:
+                    await asyncio.wait_for(service_task, timeout=60)
+                except Exception:
+                    service_task.cancel()
+
+        return error_count
+
+    def set_run_options(self, **kwargs):
+        self.workload.set_run_options(**kwargs)
+        return self
+
+    def copy(self, pack):
+        # the service keeps its own pack
+        copy = deepcopy(self)
+        copy.workload = self.workload.copy(pack)
+        copy._executors = (copy.service, copy.workload)
+        return copy
 
 
 class PerGPU(ListCommand):
@@ -1214,8 +1423,8 @@ class AccelerateLaunchCommand(SingleCmdCommand):
         self.rank = rank
 
     def _get_main_and_workers(self):
-        max_num = self.pack.config.get("num_machines", 1)
-        nodes = select_nodes(self.pack.config["system"]["nodes"], max_num)
+        config = self.pack.config
+        nodes = select_nodes(config["system"]["nodes"], max_node_count(config))
         return nodes[0], nodes[1:]
 
     def _argv(self, **_) -> List:
@@ -1231,11 +1440,15 @@ class AccelerateLaunchCommand(SingleCmdCommand):
         assert nproc > 0, f"nproc: {nproc} num_machines: {num_machines} ngpu: {ngpu}"
 
         if self.pack.config.get("use_deepspeed", False):
+            zero_stage = self.pack.config.get("zero_stage", 2)
             deepspeed_argv = [
                 "--use_deepspeed",
                 "--deepspeed_multinode_launcher=standard",
-                "--zero_stage=2",
+                f"--zero_stage={zero_stage}",
             ]
+            ds_cfg = self.pack.config.get("deepspeed_config_file")
+            if ds_cfg:
+                deepspeed_argv.append(f"--deepspeed_config_file={ds_cfg}")
         elif ngpu > 1:
             deepspeed_argv = ["--multi_gpu"]
         else:
@@ -1268,3 +1481,17 @@ class AccelerateLaunchCommand(SingleCmdCommand):
             f"--num_processes={nproc}",
             *self.accelerate_argv,
         ]
+
+
+def torchrun(*args, **kwargs):
+    from .srun import TorchrunSrun
+
+    return TorchrunSrun(*args, **kwargs)
+
+
+def __getattr__(name: str):
+    if name == "RayCluster":
+        from .ray import RayCluster
+
+        return RayCluster
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

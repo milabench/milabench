@@ -1,73 +1,84 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Optional
 
-from coleo import Option, tooled
+from argklass.command import Command
+from argklass.arguments import argument, group
 
 from milabench.utils import validation_layers
 
-from ..common import get_multipack, run_with_loggers
+from ..common import CommonArguments, get_multipack, run_with_loggers
 from ..log import DataReporter, TerminalFormatter, TextReporter
-from .gated import cli_gated
-
-# fmt: off
-@dataclass
-class Arguments:
-    force: bool = False
-    update: bool = False
-    shorttrace:  bool = False
-    variant: str = None
-
-# fmt: on
 
 
-@tooled
-def arguments():
-    # Force install
-    force: Option & bool = False
+def parse_version_overrides(args_list: list[str]) -> dict[str, str]:
+    """Parse key=value pairs from positional args.
 
-    # Update package
-    update: Option & bool = False
-
-    # On error show full stacktrace
-    shorttrace: Option & bool = False
-
-    # Install variant (unpinned, cuda, hpu, xpu, rocm)
-    variant: Option & str = None
-
-    return Arguments(force, update, shorttrace, variant)
+    Examples:
+        ["cuda=130", "torch=2.12.0"] → {"cuda": "130", "torch": "2.12.0"}
+    """
+    overrides = {}
+    for arg in args_list:
+        if "=" in arg:
+            key, value = arg.split("=", 1)
+            overrides[key.strip()] = value.strip()
+    return overrides
 
 
-@tooled
-def cli_install(args=None):
+class Install(Command):
     """Install the benchmarks' dependencies."""
-    if args is None:
-        args = arguments()
 
-    overrides = {"*": {"install_variant": args.variant}} if args.variant else {}
+    name = "install"
 
-    
-    mp = get_multipack(run_name="install.{time}", overrides=overrides)
-    for pack in mp.packs.values():
-        if args.force or args.update:
-            pack.install_mark_file.rm()
-        
-        if args.force:
-            pack.dirs.venv.rm()
+    # fmt: off
+    @dataclass
+    class Arguments:
+        """Install the benchmarks' dependencies."""
+        shared        : CommonArguments = group(CommonArguments)
+        force         : bool            = False    # Force install (remove venvs)
+        update        : bool            = False    # Update packages
+        shorttrace    : bool            = False    # On error show short stacktrace
+        variant       : Optional[str]   = None     # Install variant: cuda|rocm|xpu|hpu|unpinned. 'unpinned' skips the pin lockfile but still applies platform constraints from platforms.toml
+        github_issues : bool            = False    # Generate GitHub issue links for failures
+        set           : list[str]       = argument(default=[], nargs="*")  # Version overrides: cuda=130 torch=2.12.0
+    # fmt: on
 
-    mp = get_multipack(run_name="install.{time}", overrides=overrides)
+    @staticmethod
+    def execute(args):
+        overrides = {"*": {"install_variant": args.variant}} if args.variant else {}
 
-    rc = run_with_loggers(
-        mp.do_install(),
-        loggers=[
-            TerminalFormatter(),
-            TextReporter("stdout"),
-            TextReporter("stderr"),
-            DataReporter(),
-            *validation_layers("error", short=args.shorttrace),
-        ],
-        mp=mp,
-    )
+        # Parse version overrides (e.g., --set cuda=130 torch=2.12.0)
+        version_overrides = parse_version_overrides(args.set)
+        if version_overrides:
+            overrides.setdefault("*", {})["version_overrides"] = version_overrides
 
-    # Print info about setting up milabench for gated models
-    cli_gated()
+        mp = get_multipack(args, run_name="install.{time}", overrides=overrides)
+        for pack in mp.packs.values():
+            if args.force or args.update:
+                pack.install_mark_file.rm()
 
-    return rc
+            if args.force:
+                pack.dirs.venv.rm()
+
+        mp = get_multipack(args, run_name="install.{time}", overrides=overrides)
+
+        rc = run_with_loggers(
+            mp.do_install(),
+            loggers=[
+                TerminalFormatter(),
+                TextReporter("stdout"),
+                TextReporter("stderr"),
+                DataReporter(),
+                *validation_layers("error", short=args.shorttrace),
+            ],
+            mp=mp,
+            short=args.shorttrace,
+            github_issues=args.github_issues,
+        )
+
+        from .data.gated import _print_gated_info
+        _print_gated_info(args)
+
+        return rc
+
+
+COMMANDS = Install
