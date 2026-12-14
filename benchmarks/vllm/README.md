@@ -19,12 +19,19 @@ Entries with `offline: true` (`offline-qwen38-27b-{bf16,fp8,fp4}-gpus`,
 `offline-qwen4-35b-a3b-*`) run vLLM's engine in-process instead of a server:
 `offline.py` gets the entry's plain `argv` (the `server` / `client` sections are
 not used). Same checkpoints and request shape as the matching `serving-*`
-entries (random token prompts, 1024 tokens in, 128 out, EOS ignored), but all
-`--num-prompts` requests go to `LLM.generate` at once: no HTTP, no streaming,
-no concurrency cap. One rate per pass: total tokens (prompt + generated) per
-second, as the serving benchmarks. `--model-rocm` overrides `--model` on ROCm
-(fp4: NVFP4 on CUDA, MXFP4 on ROCm). Meant to be compared with the serving
-entries to pick the default.
+entries (random token prompts, 1024 tokens in, 128 out, EOS ignored).
+
+- Fixed batch: `--batch-size` (256) requests always in flight (vLLM
+  `max_num_seqs`); a finished request is replaced at once by a fresh prompt,
+  and the first batch is staggered so requests finish a few per step.
+  `--max-num-batched-tokens` is pinned (vLLM's default depends on the GPU).
+- One rate per `--output-len` engine steps: total tokens (prompt + generated)
+  per second, as the serving benchmarks. 5 warm-up rates (not reported), then
+  40 measured. The window must be a multiple of `--output-len`, else the rates
+  alias the request lifetime.
+- vLLM preemptions during the measured window are printed; any means the KV
+  cache does not hold the batch.
+- `--model-rocm` overrides `--model` on ROCm (fp4: NVFP4 on CUDA, MXFP4 on ROCm).
 
 ## What it measures
 

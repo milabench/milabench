@@ -577,9 +577,11 @@ llama:
 
 
 # Offline counterpart of the serving-qwen38-* / serving-qwen4-* entries above:
-# vLLM's engine in-process (LLM.generate over all 640 prompts per pass), no
-# server, no concurrency cap. benchmarks/vllm/offline.py (vLLM pack, offline: true:
-# runs offline.py with argv; the server / client sections are not used).
+# vLLM's engine in-process, no server. benchmarks/vllm/offline.py (vLLM pack,
+# offline: true: runs offline.py with argv; the server / client sections are
+# not used). Steady-state continuous batching at a fixed batch: --batch-size
+# requests always in flight (max_num_seqs), each finished one replaced by a
+# fresh prompt; one rate per --output-len engine steps.
 _offline-precision:
   inherits: _vllm
   offline: true
@@ -591,17 +593,20 @@ _offline-precision:
     - offline
     - multigpu
     - precision-showcase
-  # 1 warm-up pass + 5 measured: must match --warmup / --passes
+  # stop = measured rates (--observations); the --warmup ones are not reported
   voir:
     options:
-      skip: 1
-      stop: 5
+      stop: 40
   argv:
     --input-len: 1024
     --output-len: 128
-    --num-prompts: 640
-    --warmup: 1
-    --passes: 5
+    --batch-size: 256
+    # vLLM's default depends on the GPU (8192 or 16384): pinned
+    --max-num-batched-tokens: 16384
+    # one rate per --output-len engine steps (offline.py: a multiple of it, else the
+    # rates alias the request lifetime): 45 x 128 steps
+    --warmup: 5
+    --observations: 40
     --max-model-len: 16384
 
 _offline-qwen38-27b:
