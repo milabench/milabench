@@ -412,6 +412,19 @@ convnext_large-tf32:
   argv:
     --precision: 'tf32'
 
+# BERT precision variants (retired 2026-12): the precision comparison moved to the
+# LLM SFT / inference benchmarks (sft-*, serving-*, offline-*). bert-tf32-fp16
+# stays in the suite (config/training.yaml).
+bert-fp32:
+  inherits: _bert-base
+  argv:
+    --precision: 'fp32'
+
+bert-fp16:
+  inherits: _bert-base
+  argv:
+    --precision: 'fp16'
+
 bert-tf32:
   inherits: _bert-base
   voir:
@@ -471,6 +484,14 @@ tf32:
     --tf32: true
 
 convnext_large-tf32:
+  enabled: false
+  weight: 0.0
+
+bert-fp32:
+  enabled: false
+  weight: 0.0
+
+bert-fp16:
   enabled: false
   weight: 0.0
 

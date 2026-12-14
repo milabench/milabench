@@ -40,14 +40,6 @@ regnet_y_128gf:
   enabled: true
   weight: 1.0
 
-bert-fp32:
-  enabled: true
-  weight: 0.0
-
-bert-fp16:
-  enabled: true
-  weight: 0.0
-
 bert-tf32-fp16:
   enabled: true
   weight: 1.0
@@ -245,6 +237,85 @@ serving-moe-glm52-mxfp4-gpus:
 
 serving-qwen38-flash-next-fp8-gpus:
   enabled: true
+  weight: 0
+
+#
+# Precision (replaces the bert-fp32 / fp16 / tf32 variants): LLM fine-tuning
+# (TorchTitan SFT) and inference (vLLM serving vs offline), dense Qwen3.8-27B
+# and MoE Qwen4-35B-A3B, 16-bit / 8-bit / 4-bit. Reported apart, not in the score.
+# Qwen4 inference: off until the vLLM pin supports Qwen4-MoE (config/inference.yaml).
+#
+
+sft-qwen38-27b-bf16-gpus:
+  enabled: true
+  weight: 0
+
+sft-qwen38-27b-mxfp8-gpus:
+  enabled: true
+  weight: 0
+
+sft-qwen38-27b-nvfp4-gpus:
+  enabled: true
+  weight: 0
+
+sft-qwen4-35b-a3b-bf16-gpus:
+  enabled: true
+  weight: 0
+
+sft-qwen4-35b-a3b-mxfp8-gpus:
+  enabled: true
+  weight: 0
+
+sft-qwen4-35b-a3b-nvfp4-gpus:
+  enabled: true
+  weight: 0
+
+serving-qwen38-27b-bf16-gpus:
+  enabled: true
+  weight: 0
+
+serving-qwen38-27b-fp8-gpus:
+  enabled: true
+  weight: 0
+
+serving-qwen38-27b-fp4-gpus:
+  enabled: true
+  weight: 0
+
+serving-qwen4-35b-a3b-bf16-gpus:
+  enabled: false
+  weight: 0
+
+serving-qwen4-35b-a3b-fp8-gpus:
+  enabled: false
+  weight: 0
+
+serving-qwen4-35b-a3b-fp4-gpus:
+  enabled: false
+  weight: 0
+
+offline-qwen38-27b-bf16-gpus:
+  enabled: true
+  weight: 0
+
+offline-qwen38-27b-fp8-gpus:
+  enabled: true
+  weight: 0
+
+offline-qwen38-27b-fp4-gpus:
+  enabled: true
+  weight: 0
+
+offline-qwen4-35b-a3b-bf16-gpus:
+  enabled: false
+  weight: 0
+
+offline-qwen4-35b-a3b-fp8-gpus:
+  enabled: false
+  weight: 0
+
+offline-qwen4-35b-a3b-fp4-gpus:
+  enabled: false
   weight: 0
 
 ##################

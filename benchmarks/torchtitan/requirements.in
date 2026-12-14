@@ -1,16 +1,24 @@
 voir>=0.2.19,<0.3
+psutil
 torch
-transformers>=5.9.0,<6
-datasets>=3.6.0,<4.8.0
-tokenizers>=0.15.0
-safetensors
-tyro
+huggingface_hub
+torchtitan @ git+https://github.com/pytorch/torchtitan.git@9bf6c2f2ff56e6026f5f291bf754b7dc6c03291c
+grain==0.2.18
+datasets>=5.2.0
+pyarrow<26
 tensorboard
 wandb
+tokenizers>=0.15.0
+renderers==0.3.0
+httpx==0.28.1
+safetensors
 einops
 pillow
-spmd_types==0.2.1
+spmd_types==0.3.1
+transformers>=5.9.0,<6
+tyro
 torchdata>=0.8.0
-huggingface_hub
 argklass
-torchtitan @ git+https://github.com/pytorch/torchtitan.git@ecae62f1591c3a73ed78a25d7c68f249bd61caa6
+attn-gym[linear]==0.0.21
+torch_remat @ git+https://github.com/meta-pytorch/remat.git@6c05e8d8d6895a60dcc02674af0774b28155b5af
+torch_checkpointing @ git+https://github.com/meta-pytorch/torch_checkpointing.git@5c45dc320441d62feb319ed752cdab982bef843c

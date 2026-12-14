@@ -63,10 +63,7 @@ serving-moe-glm52-fp8-gpus:
   weight: 1.0
   definition: ../benchmarks/vllm
 
-serving-qwen38-27b-fp8-gpus:
-  enabled: true
-  weight: 1.0
-  definition: ../benchmarks/vllm
+# serving-qwen38-27b-fp8-gpus: now in config/inference.yaml (precision set)
 
 vllm-moe-kimi-k3-2.8t-mxfp4-nodes:
   enabled: true

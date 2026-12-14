@@ -225,7 +225,6 @@ _bert-base:
     - language-modeling
     - transformer
     - huggingface
-    - precision-showcase
     - noio
     - monogpu
   argv:
@@ -237,16 +236,8 @@ _bert-base:
       stop: 60
       skip: 20
 
-bert-fp32:
-  inherits: _bert-base
-  argv:
-    --precision: 'fp32'
-
-bert-fp16:
-  inherits: _bert-base
-  argv:
-    --precision: 'fp16'
-
+# bert-fp32, bert-fp16, bert-tf32: retired (config/retired.yaml); the precision
+# comparison moved to the LLM SFT / inference benchmarks (sft-*, serving-*, offline-*).
 bert-tf32-fp16:
   inherits: _bert-base
   argv:
@@ -897,3 +888,102 @@ torchatari:
     # (5 skipped + 20 logged) need 1.6M
     --total-timesteps: 4000000
     --env-id: Breakout-v5
+
+
+# -----------------------------------------------------------------------------
+# LLM fine-tuning across GEMM precisions (TorchTitan SFT, benchmarks/torchtitan --recipe)
+#
+# Dense: Qwen3.8-27B. MoE: Qwen4-35B-A3B (256 experts, top-8). Native TorchTitan
+# models (main), full fine-tuning from the released bf16 weights on packed
+# synthetic chats; FSDP over the node's GPUs (x EP for the MoE), full activation
+# remat, AdamW. 2 x 4096 tokens per GPU per step.
+#   bf16:  bf16 mixed precision (fp32 master weights and reductions)
+#   mxfp8: decoder linears (+ routed experts) in MXFP8, the rest bf16
+#   nvfp4: same in NVFP4, last 15% of the layers kept in bf16 (TorchTitan recipe)
+# mxfp8 / nvfp4 need SM100 (B200 class): TorchTitan has no MX/NVFP4 training on ROCm.
+# Rate: global tokens/s (median of the per-step rates).
+# -----------------------------------------------------------------------------
+
+_sft-precision:
+  inherits: _defaults
+  definition: ../benchmarks/torchtitan
+  group: torchtitan
+  # torchtitan main + torchao nightly: own venv, unpinned (no pin files)
+  install_group: torchtitan
+  install_variant: unpinned
+  num_machines: 1
+  max_duration: 3600
+  tags:
+    - nlp
+    - llm
+    - sft
+    - torchtitan
+    - precision-showcase
+    - multigpu
+  plan:
+    method: njobs
+    n: 1
+  # Measurement window (instrument.py): `skip` warm-up steps, then `stop` steps.
+  voir:
+    options:
+      skip: 10
+      stop: 30
+      stop_seconds: 0
+  argv:
+    --seq-len: 4096
+    --microbatch-sequences: 2
+    --ac: full
+
+_sft-qwen38-27b:
+  inherits: _sft-precision
+  url: https://huggingface.co/Qwen/Qwen3.8-27B
+  tags:
+    - dense
+  argv:
+    --recipe: qwen38_27b_sft
+
+_sft-qwen4-35b-a3b:
+  inherits: _sft-precision
+  url: https://huggingface.co/Qwen/Qwen4-35B-A3B
+  tags:
+    - moe
+  argv:
+    --recipe: qwen4_35b_a3b_sft
+
+sft-qwen38-27b-bf16-gpus:
+  inherits: _sft-qwen38-27b
+  argv:
+    --precision: bf16
+
+sft-qwen38-27b-mxfp8-gpus:
+  inherits: _sft-qwen38-27b
+  requires_capabilities:
+    - "arch == 'cuda'"
+  argv:
+    --precision: mxfp8
+
+sft-qwen38-27b-nvfp4-gpus:
+  inherits: _sft-qwen38-27b
+  requires_capabilities:
+    - "arch == 'cuda'"
+  argv:
+    --precision: nvfp4
+
+sft-qwen4-35b-a3b-bf16-gpus:
+  inherits: _sft-qwen4-35b-a3b
+  argv:
+    --precision: bf16
+
+sft-qwen4-35b-a3b-mxfp8-gpus:
+  inherits: _sft-qwen4-35b-a3b
+  requires_capabilities:
+    - "arch == 'cuda'"
+  argv:
+    --precision: mxfp8
+
+sft-qwen4-35b-a3b-nvfp4-gpus:
+  inherits: _sft-qwen4-35b-a3b
+  requires_capabilities:
+    - "arch == 'cuda'"
+  argv:
+    --precision: nvfp4
