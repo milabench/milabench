@@ -65,11 +65,6 @@ _bert-base:
 
 # ---- timm ----
 
-focalnet:
-  voir:
-    options:
-      stop: 5
-
 # ---- diffusion ----
 
 _diffusion:
@@ -184,11 +179,6 @@ whisper:
   voir:
     options:
       stop: 5
-
-brax:
-  voir:
-    options:
-      stop: 80
 
 # ---- recursiongfn ----
 

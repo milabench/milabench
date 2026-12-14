@@ -48,15 +48,6 @@ bf16:
     --n: 8192
     --dtype: bf16
 
-tf32:
-  inherits: _flops
- 
-  argv:
-    --m: 8192
-    --n: 8192
-    --dtype: fp32
-    --tf32: true
-
 fp32:
   inherits: _flops
  
