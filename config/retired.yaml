@@ -399,6 +399,19 @@ super-slomo:
     --loader: pytorch
     --num_workers: "auto({n_worker}, 8)"
 
+
+#
+# Retired 2026-12: focalnet, brax, tf32 variants
+#
+
+convnext_large-tf32:
+  inherits: _convnext_large-base
+  voir:
+    options:
+      skip: 25
+  argv:
+    --precision: 'tf32'
+
 # BERT precision variants (retired 2026-12): the precision comparison moved to the
 # LLM SFT / inference benchmarks (sft-*, serving-*, offline-*). bert-tf32-fp16
 # stays in the suite (config/training.yaml).
@@ -419,3 +432,81 @@ bert-tf32:
       skip: 25
   argv:
     --precision: 'tf32'
+
+focalnet:
+  inherits: _timm
+  tags:
+    - vision
+    - classification
+    - convnet
+    - monogpu
+  plan:
+    method: per_gpu
+  argv:
+    --model: focalnet_base_lrf
+
+brax:
+  # batch-size sets PPO minibatch width; main.py derives num_envs from
+  # batch_size * num_minibatches so scaling sweeps change parallel rollouts.
+  inherits: _defaults
+  voir:
+    options:
+      skip: 30
+      stop: 800
+  tags:
+    - rl
+    - jax
+    - multigpu
+    - gym
+  definition: ../benchmarks/retired/brax
+  group: brax
+  install_group: torch
+  plan:
+    method: njobs
+    n: 1
+  argv:
+    --episode-length: 20
+    --batch-size: "auto_batch(1024)"
+    --num-minibatches: 32
+    --num-timesteps: 2000000
+    # one logged rate per 4 PPO training steps (was 1, ~0.1s on B200, too short to be
+    # stable); --num-timesteps is then derived in main.py. 100 evals - 20 warmup = 80 rates
+    --num-evals: 100
+    --train-steps-per-eval: 4
+
+tf32:
+  inherits: _flops
+ 
+  argv:
+    --m: 8192
+    --n: 8192
+    --dtype: fp32
+    --tf32: true
+
+convnext_large-tf32:
+  enabled: false
+  weight: 0.0
+
+bert-fp32:
+  enabled: false
+  weight: 0.0
+
+bert-fp16:
+  enabled: false
+  weight: 0.0
+
+bert-tf32:
+  enabled: false
+  weight: 0.0
+
+focalnet:
+  enabled: false
+  weight: 0.0
+
+brax:
+  enabled: false
+  weight: 0.0
+
+tf32:
+  enabled: false
+  weight: 0.0

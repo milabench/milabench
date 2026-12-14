@@ -32,10 +32,6 @@ convnext_large-fp16:
   enabled: true
   weight: 0.0
 
-convnext_large-tf32:
-  enabled: true
-  weight: 0.0
-
 convnext_large-tf32-fp16:
   enabled: true
   weight: 1.0
@@ -59,14 +55,6 @@ reformer:
 whisper:
   enabled: true
   weight: 0.0
-
-focalnet:
-  enabled: false
-  weight: 0.0
-
-brax:
-  enabled: true
-  weight: 1.0
 
 # Diffusion
 diffusion-single:
@@ -202,10 +190,6 @@ fp16:
   weight: 0.0
 
 bf16:
-  enabled: true
-  weight: 0.0
-
-tf32:
   enabled: true
   weight: 0.0
 
