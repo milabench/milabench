@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Offline LLM generation throughput: vLLM's engine in-process, no server.
 
-The offline counterpart of the ``serving-*`` benchmarks (config/inference.yaml):
+The offline counterpart of the ``serving-*`` benchmarks (config/inference.yaml),
+run by the vLLM pack for entries with ``offline: true`` (benchfile.py):
 the same model checkpoints and the same request shape as their client (random
 token prompts of ``--input-len`` tokens, ``--output-len`` generated tokens,
 EOS ignored), but every request is handed to ``LLM.generate`` at once, so the
@@ -24,7 +25,6 @@ import os
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", default="throughput")
     parser.add_argument("--model", required=True)
     parser.add_argument("--model-rocm", default=None)
     parser.add_argument("--tensor-parallel-size", type=int, default=1)

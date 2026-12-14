@@ -13,6 +13,19 @@ built-in benchmarking client (`vllm bench serve`).
 
 Both use all available GPUs via `--tensor-parallel-size "{gpu_count}"`.
 
+## Offline mode (`offline: true`, `offline.py`)
+
+Entries with `offline: true` (`offline-qwen38-27b-{bf16,fp8,fp4}-gpus`,
+`offline-qwen4-35b-a3b-*`) run vLLM's engine in-process instead of a server:
+`offline.py` gets the entry's plain `argv` (the `server` / `client` sections are
+not used). Same checkpoints and request shape as the matching `serving-*`
+entries (random token prompts, 1024 tokens in, 128 out, EOS ignored), but all
+`--num-prompts` requests go to `LLM.generate` at once: no HTTP, no streaming,
+no concurrency cap. One rate per pass: total tokens (prompt + generated) per
+second, as the serving benchmarks. `--model-rocm` overrides `--model` on ROCm
+(fp4: NVFP4 on CUDA, MXFP4 on ROCm). Meant to be compared with the serving
+entries to pick the default.
+
 ## What it measures
 
 Multi-GPU inference serving throughput: request throughput, time-to-first-token

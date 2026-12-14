@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-import sys
 from dataclasses import dataclass
 
 from argklass import ArgumentParser
@@ -29,13 +28,6 @@ def arguments():
 
 def main():
     args = arguments()
-
-    if args.mode == "throughput":
-        # Offline vLLM throughput: the checkpoint only (random token prompts)
-        from throughput import main as throughput_main
-
-        throughput_main(["--prepare", *sys.argv[1:]])
-        return
 
     # Download dataset
     if args.mode == "flux":

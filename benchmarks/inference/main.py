@@ -511,12 +511,6 @@ def main(argv=None):
     parser.add_arguments(Arguments)
     args, _ = parser.parse_known_args(argv)
 
-    if args.mode == "throughput":
-        # Offline vLLM generation throughput (no server): throughput.py
-        from throughput import main as throughput_main
-
-        return throughput_main(argv)
-
     bench = load_benchmark(args) 
     observer, monitor = bench.prepare_voir(args)
     device = accelerator.fetch_device(0)

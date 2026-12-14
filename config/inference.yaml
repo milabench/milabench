@@ -296,7 +296,7 @@ serving-qwen38-flash-next-fp8-gpus:
 
 # -----------------------------------------------------------------------------
 # LLM inference across precisions: vLLM server + client (serving-*) and vLLM
-# offline (offline-*, benchmarks/inference throughput mode), same checkpoints
+# offline (offline-*, benchmarks/vllm/offline.py), same checkpoints
 # and request shape (random prompts: 1024 tokens in, 128 out, EOS ignored), to
 # compare the two and pick the default. Rate: total tokens (in + out) per second.
 #   bf16: the released bf16 weights
@@ -578,9 +578,11 @@ llama:
 
 # Offline counterpart of the serving-qwen38-* / serving-qwen4-* entries above:
 # vLLM's engine in-process (LLM.generate over all 640 prompts per pass), no
-# server, no concurrency cap. benchmarks/inference/throughput.py.
+# server, no concurrency cap. benchmarks/vllm/offline.py (vLLM pack, offline: true:
+# runs offline.py with argv; the server / client sections are not used).
 _offline-precision:
-  inherits: _inference
+  inherits: _vllm
+  offline: true
   max_duration: 3600
   num_machines: 1
   tags:
@@ -595,7 +597,6 @@ _offline-precision:
       skip: 1
       stop: 5
   argv:
-    --mode: throughput
     --input-len: 1024
     --output-len: 128
     --num-prompts: 640
