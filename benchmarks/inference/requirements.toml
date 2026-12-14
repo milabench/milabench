@@ -15,6 +15,12 @@ dependencies = [
 [cuda]
 dependencies = [
     "torchcodec",
+    # throughput mode (offline-* entries): vLLM's offline engine, same version and
+    # flashinfer packages as benchmarks/vllm (same install group; versions in the pins)
+    "vllm",
+    "flashinfer-python",
+    "flashinfer-cubin",
+    "flashinfer-jit-cache",
 ]
 
 [rocm]
@@ -22,6 +28,10 @@ enabled = true
 dependencies = [
     # No ROCm wheel; platforms.toml pins torchcodec==*+cpu
     "torchcodec",
+    # throughput mode (offline-* entries): vLLM's offline engine (as benchmarks/vllm);
+    # vLLM detects the ROCm platform through amdsmi
+    "vllm",
+    "amdsmi",
 ]
 
 [hpu]

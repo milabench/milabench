@@ -439,33 +439,5 @@ serving-moe-glm52-fp8-gpus:
         argv:
           --model: zai-org/GLM-5.2-FP8
 
-# Qwen3.8 dense + MoE single-node serving
-serving-qwen38-27b-fp8-gpus:
-  inherits: _serving
-  enabled: true
-  num_machines: 1
-  max_duration: 3600
-  tags:
-    - multigpu
-    - dense
-    - fp8
-  plan:
-    method: njobs
-    n: 1
-  url: https://huggingface.co/Qwen/Qwen3.8-27B-FP8
-
-  client:
-    argv:
-      --model: Qwen/Qwen3.8-27B-FP8
-      --num-prompts: 640
-      --max-concurrency: 64
-
-  server:
-    argv:
-      Qwen/Qwen3.8-27B-FP8: true
-      --tensor-parallel-size: "{gpu_count}"
-      --max-model-len: 262144
-      --kv-cache-dtype: fp8
-      --enable-auto-tool-choice: true
-      --tool-call-parser: qwen3_coder
-      --reasoning-parser: qwen3
+# serving-qwen38-27b-fp8-gpus moved to config/inference.yaml (precision set:
+# serving-qwen38-27b-{bf16,fp8,fp4}-gpus)

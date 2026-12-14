@@ -398,3 +398,24 @@ super-slomo:
     --dataset_root: "{milabench_data}/FakeImageNet"
     --loader: pytorch
     --num_workers: "auto({n_worker}, 8)"
+
+# BERT precision variants (retired 2026-12): the precision comparison moved to the
+# LLM SFT / inference benchmarks (sft-*, serving-*, offline-*). bert-tf32-fp16
+# stays in the suite (config/training.yaml).
+bert-fp32:
+  inherits: _bert-base
+  argv:
+    --precision: 'fp32'
+
+bert-fp16:
+  inherits: _bert-base
+  argv:
+    --precision: 'fp16'
+
+bert-tf32:
+  inherits: _bert-base
+  voir:
+    options:
+      skip: 25
+  argv:
+    --precision: 'tf32'
