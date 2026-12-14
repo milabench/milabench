@@ -891,7 +891,7 @@ torchatari:
 
 
 # -----------------------------------------------------------------------------
-# LLM fine-tuning across GEMM precisions (TorchTitan SFT, benchmarks/torchtitan_sft)
+# LLM fine-tuning across GEMM precisions (TorchTitan SFT, benchmarks/torchtitan --recipe)
 #
 # Dense: Qwen3.8-27B. MoE: Qwen4-35B-A3B (256 experts, top-8). Native TorchTitan
 # models (main), full fine-tuning from the released bf16 weights on packed
@@ -906,10 +906,10 @@ torchatari:
 
 _sft-precision:
   inherits: _defaults
-  definition: ../benchmarks/torchtitan_sft
-  group: torchtitan_sft
+  definition: ../benchmarks/torchtitan
+  group: torchtitan
   # torchtitan main + torchao nightly: own venv, unpinned (no pin files)
-  install_group: torchtitan_sft
+  install_group: torchtitan
   install_variant: unpinned
   num_machines: 1
   max_duration: 3600

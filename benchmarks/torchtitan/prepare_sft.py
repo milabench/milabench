@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Download what a run reads: the model's bf16 weights and tokenizer, and the SFT chats.
 
-Called by ``milabench prepare`` with the bench argv (same flags as main.py);
+Called by prepare.py (``milabench prepare``) when the bench argv has ``--recipe``;
 only ``--recipe`` matters here. Needs internet access; the runs are offline.
 """
 
