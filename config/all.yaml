@@ -205,6 +205,11 @@ vjepa-gpus:
 # Synthetic
 #
 
+# Needs Blackwell or MI350 series
+fp4:
+  enabled: true
+  weight: 0.0
+
 fp8:
   enabled: true
   weight: 0.0
