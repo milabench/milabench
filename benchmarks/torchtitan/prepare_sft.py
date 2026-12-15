@@ -32,8 +32,8 @@ HF_PATTERNS = [
     "tokenizer-compat/*",
 ]
 
-# Files of tokenizer-compat/ copied to the model folder (TorchTitan reads the
-# tokenizer from hf_assets_path, next to the weights).
+# Files of tokenizer-compat/ copied to the model's snapshot folder (TorchTitan
+# reads the tokenizer from hf_assets_path, next to the weights).
 COMPAT_DIR = "tokenizer-compat"
 
 _WORDS = (
@@ -70,15 +70,19 @@ def stage_sft_dataset() -> None:
 def download_model(recipe: str) -> None:
     from huggingface_hub import snapshot_download
 
+    from pathlib import Path
+
     repo_id = HF_MODELS[recipe]
-    dest = hf_assets(recipe)
-    snapshot_download(
+    # The HF hub cache ($HF_HUB_CACHE), not a local_dir: `milabench cherrybin
+    # prefetch` puts the files there ahead of the prepare (shared by the benches
+    # of the model), and the run reads the snapshot folder (options.hf_assets).
+    dest = Path(snapshot_download(
         repo_id=repo_id,
-        local_dir=str(dest),
         allow_patterns=HF_PATTERNS,
         token=_token(),
-    )
+    ))
     use_compat_tokenizer(dest)
+    assert dest == hf_assets(recipe), (dest, hf_assets(recipe))
     print(f"{repo_id} at {dest}")
 
 
@@ -94,7 +98,13 @@ def use_compat_tokenizer(dest) -> None:
         return
     for file in sorted(compat.iterdir()):
         if file.is_file():
-            shutil.copy2(file, dest / file.name)
+            target = dest / file.name
+            # In the hub cache the target is a symlink to a blob, which may be
+            # hardlinked to the prefetch cache: replace the link, never write
+            # through it.
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            shutil.copy2(file, target)
     print(f"tokenizer: {compat} -> {dest}")
 
 

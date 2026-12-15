@@ -52,6 +52,17 @@ def filter_vllm_server_argv_for_atom(argv: list) -> list:
     return filtered
 
 
+def _flag_value(argv: list, flag: str):
+    """Value of ``flag`` in an argv list (``--flag value`` or ``--flag=value``)."""
+    for i, arg in enumerate(argv):
+        arg = str(arg)
+        if arg == flag and i + 1 < len(argv):
+            return str(argv[i + 1])
+        if arg.startswith(flag + "="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 class VLLMParallel(cmd.Command):
     """This is like a torchrun but it handles the tensor parallel as well"""
     def __init__(self, base_cmd, dataparallel_gpu, tensorparallel_gpu):
@@ -282,6 +293,25 @@ class VLLM(Package):
         if self.offline:
             return assemble_options(self.config.get("argv", []))
         return self.server_argv() + ['--'] + self.client_argv()
+
+    def hf_models(self) -> list[str]:
+        """The served model (offline: ``--model``, or ``--model-rocm`` on rocm), plus the
+        config's ``hf_models``. Aliases without an ``org/`` (prepare.py resolves them) are
+        left to the prepare."""
+        models = list(super().hf_models())
+        if self.offline:
+            argv = self.argv
+            flag = "--model-rocm" if self._arch() == "rocm" and "--model-rocm" in argv else "--model"
+            model = _flag_value(argv, flag)
+        else:
+            # as prepare.py: the client's --model, else the server's positional model
+            model = _flag_value(self.client_argv(prepare=True), "--model")
+            if not model:
+                argv = self.server_argv(prepare=True)
+                model = argv[0] if argv and not str(argv[0]).startswith("-") else _flag_value(argv, "--model")
+        if model and "/" in str(model) and model not in models:
+            models.append(str(model))
+        return models
 
     def uses_ray(self) -> bool:
         """True for multi-node or when the server explicitly asks for Ray."""

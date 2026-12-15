@@ -85,9 +85,20 @@ HF_MODELS = {
 }
 
 
+def hf_hub_cache():
+    """The HF hub cache of the bench (``$HF_HUB_CACHE``, set by milabench: ``{data}/hub``)."""
+    from pathlib import Path
+
+    hub = os.environ.get("HF_HUB_CACHE")
+    return Path(hub) if hub else data_dir() / "hub"
+
+
 def hf_assets(recipe: str):
-    """Local copy written by prepare.py: ``{data}/hf/<model name>``."""
-    return data_dir() / "hf" / HF_MODELS[recipe].split("/")[-1]
+    """Snapshot folder of the model in the HF hub cache, written by prepare_sft.py
+    (``hub/models--<org>--<name>/snapshots/<revision>``): weights, config, tokenizer."""
+    repo = hf_hub_cache() / ("models--" + HF_MODELS[recipe].replace("/", "--"))
+    revision = (repo / "refs" / "main").read_text().strip()
+    return repo / "snapshots" / revision
 
 
 def sft_data_file():

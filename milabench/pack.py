@@ -367,6 +367,15 @@ class BasePackage:
     def argv(self):
         return assemble_options(self.config.get("argv", []))
 
+    def hf_models(self) -> list[str]:
+        """Hugging Face model repos (``org/name``) this bench's prepare downloads into its
+        HF hub cache (``$HF_HUB_CACHE``, ``data/hub``): the config's ``hf_models``.
+
+        ``milabench cherrybin prefetch`` downloads them ahead of the prepare, in parallel
+        and once for every bench that uses them, and ``cherrybin update`` hardlinks them
+        into each bench's cache, so the prepare finds them there."""
+        return [m for m in (self.config.get("hf_models") or []) if m]
+
     @property
     def tag(self):
         return ".".join(self.config["tag"]) if self.config else self.config["name"]

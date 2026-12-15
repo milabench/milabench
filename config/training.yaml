@@ -937,6 +937,8 @@ _sft-precision:
 _sft-qwen38-27b:
   inherits: _sft-precision
   url: https://huggingface.co/Qwen/Qwen3.8-27B
+  # downloaded ahead of the prepare by `milabench cherrybin prefetch`
+  hf_models: [Qwen/Qwen3.8-27B]
   tags:
     - dense
   argv:
@@ -945,6 +947,8 @@ _sft-qwen38-27b:
 _sft-qwen4-35b-a3b:
   inherits: _sft-precision
   url: https://huggingface.co/Qwen/Qwen4-35B-A3B
+  # downloaded ahead of the prepare by `milabench cherrybin prefetch`
+  hf_models: [Qwen/Qwen4-35B-A3B]
   tags:
     - moe
   argv:

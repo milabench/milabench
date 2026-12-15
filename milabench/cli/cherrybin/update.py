@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass
 
 from argklass.arguments import argument, group
 from argklass.command import Command
 
 from milabench.common import CommonArguments, get_multipack
+from milabench.fs import XPath
+
+from .hfcache import release, seed_hub
 
 from .util import (
     isolate_pack_dirs,
@@ -37,6 +42,11 @@ class Update(Command):
     archive (<archive>.fingerprints.json); a bench without a record is prepared.
     --mark-only records the current fingerprints without preparing anything (to
     start the records on an archive that is already up to date).
+
+    --prefetch DIR (default $MILABENCH_HF_PREFETCH): the cache of `cherrybin
+    prefetch`. The HF models of a bench found there are hardlinked into its HF hub
+    cache before its prepare (which then downloads nothing), and removed from DIR
+    once every selected bench is in the archive.
     """
 
     name = "update"
@@ -52,6 +62,7 @@ class Update(Command):
         shortrace : bool            = False                 # On error show short stacktrace
         only_stale: bool            = False                 # Skip the benches whose fingerprint did not change
         mark_only : bool            = False                 # Record the fingerprints, prepare nothing
+        prefetch  : str             = argument("--prefetch", default="")  # cherrybin prefetch cache (default: $MILABENCH_HF_PREFETCH)
     # fmt: on
 
     @staticmethod
@@ -63,6 +74,8 @@ class Update(Command):
 
         mp = get_multipack(args, run_name="cherrybin.update.{time}")
         recorded = load_fingerprints(args.shared)
+        prefetch = getattr(args, "prefetch", "") or os.environ.get("MILABENCH_HF_PREFETCH", "")
+        used_models = set()
 
         # One bench at a time so a huge prepare is flushed to the archive
         # before the next download starts.
@@ -82,6 +95,11 @@ class Update(Command):
                 continue
 
             orig_data, orig_cache = isolate_pack_dirs(pack)
+            models = pack.hf_models() if (prefetch and hasattr(pack, "hf_models")) else []
+            if models:
+                # make_env: HF_HUB_CACHE is data/hub (data/<bench>/hub once isolated)
+                seed_hub(prefetch, models, XPath(pack.dirs.data) / "hub")
+                used_models.update(models)
             ret = prepare_locally(pack, shortrace=args.shortrace)
             if ret:
                 return ret
@@ -104,6 +122,9 @@ class Update(Command):
             else:
                 mirror_isolated_to_standard(pack, orig_data, orig_cache)
 
+        # Every bench using them is in the archive: the run steps take them from there
+        if prefetch and used_models:
+            release(prefetch, sorted(used_models))
         return 0
 
 
