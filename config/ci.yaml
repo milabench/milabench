@@ -219,12 +219,16 @@ vllm-dense-physics-gpus:
   client:
     argv:
       --num-prompts: 10
+      --min-waves: 0
+      --warmup-waves: 0
 
 vllm-moe-code-gpus:
   enabled: false
   client:
     argv:
       --num-prompts: 10
+      --min-waves: 0
+      --warmup-waves: 0
 
 # ---- inference pipelines ----
 
@@ -282,4 +286,6 @@ vllm-dense-physics-gpus:
   client:
     argv:
       --num-prompts: 1
+      --min-waves: 0
+      --warmup-waves: 0
       --max-concurrency: 1

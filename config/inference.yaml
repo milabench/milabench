@@ -156,7 +156,7 @@ serving-moe-kimi-k3-mxfp4-gpus:
 
   client:
     argv:
-      --num-prompts: 64
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
       --max-concurrency: 64
 
   variants:
@@ -214,7 +214,7 @@ serving-moe-glm52-mxfp4-gpus:
 
   client:
     argv:
-      --num-prompts: 640
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
       --max-concurrency: 64
 
   variants:
@@ -272,7 +272,7 @@ serving-qwen38-flash-next-fp8-gpus:
   client:
     argv:
       --model: Qwen/Qwen3.8-Flash-Next-FP8
-      --num-prompts: 640
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
       --max-concurrency: 64
 
   server:
@@ -327,7 +327,7 @@ _serving-precision:
     - precision-showcase
   client:
     argv:
-      --num-prompts: 640
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
       --max-concurrency: 64
 
 _serving-qwen38-27b:
