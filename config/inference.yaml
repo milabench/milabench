@@ -218,11 +218,14 @@ serving-moe-glm52-mxfp4-gpus:
       --max-concurrency: 64
 
   variants:
-    # Same checkpoint as ROCm (Quark OCP MXFP4 experts). On B200 (vLLM 0.32) the automatic MoE
-    # kernel for Quark W4A4 is CUTLASS_MXFP4_MXFP4, which convert_gpt_oss_weight_to_mxfp4_moe_kernel_format
-    # does not handle ("Unsupported mxfp4_backend", Lynx 12-15): force FlashInfer TRT-LLM, which runs
-    # the experts as MXFP4 weights x BF16 activations (W4A16; ATOM on MI355X runs W4A4).
+    # Same checkpoint as ROCm (Quark OCP MXFP4 experts). On B200, vLLM 0.32 has no working native
+    # W4A4 expert kernel for Quark: the automatic CUTLASS_MXFP4_MXFP4 has no weight conversion
+    # ("Unsupported mxfp4_backend"), flashinfer_trtllm asserts a permute cache quark_moe never passes,
+    # flashinfer_cutlass needs expert biases, triton only supports gpt-oss's swigluoai activation.
+    # Marlin works: experts as MXFP4 weights x BF16 activations (W4A16; ATOM on MI355X runs W4A4).
     # The non-expert MXFP4 linear layers are emulated on CUDA (quark_ocp_mx: dequantize, BF16 GEMM).
+    # The sparse attention indexer JIT-compiles DeepGEMM kernels: the run needs CUDA_HOME on a CUDA
+    # toolkit (lynx_run.sh / trillium_run.sh point it at the venv's nvidia/cu13).
     cuda:
       server:
         backend: vllm
@@ -230,7 +233,7 @@ serving-moe-glm52-mxfp4-gpus:
           amd/GLM-5.2-MXFP4: true
           --tensor-parallel-size: "{gpu_count}"
           --trust-remote-code: true
-          --moe-backend: flashinfer_trtllm
+          --moe-backend: marlin
           --kv-cache-dtype: fp8
           --max-num-seqs: 64
           --max-num-batched-tokens: 16384
