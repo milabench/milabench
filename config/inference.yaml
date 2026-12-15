@@ -218,8 +218,11 @@ serving-moe-glm52-mxfp4-gpus:
       --max-concurrency: 64
 
   variants:
-    # Same checkpoint as ROCm (Quark OCP MXFP4 experts). Not run on B200 yet: vLLM may only
-    # emulate Quark MXFP4 off gfx950 (dequantize to BF16), check the server log before using it.
+    # Same checkpoint as ROCm (Quark OCP MXFP4 experts). On B200 (vLLM 0.32) the automatic MoE
+    # kernel for Quark W4A4 is CUTLASS_MXFP4_MXFP4, which convert_gpt_oss_weight_to_mxfp4_moe_kernel_format
+    # does not handle ("Unsupported mxfp4_backend", Lynx 12-15): force FlashInfer TRT-LLM, which runs
+    # the experts as MXFP4 weights x BF16 activations (W4A16; ATOM on MI355X runs W4A4).
+    # The non-expert MXFP4 linear layers are emulated on CUDA (quark_ocp_mx: dequantize, BF16 GEMM).
     cuda:
       server:
         backend: vllm
@@ -227,6 +230,7 @@ serving-moe-glm52-mxfp4-gpus:
           amd/GLM-5.2-MXFP4: true
           --tensor-parallel-size: "{gpu_count}"
           --trust-remote-code: true
+          --moe-backend: flashinfer_trtllm
           --kv-cache-dtype: fp8
           --max-num-seqs: 64
           --max-num-batched-tokens: 16384

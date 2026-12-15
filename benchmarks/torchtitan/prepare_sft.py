@@ -27,14 +27,7 @@ HF_PATTERNS = [
     "*.jinja",
     "*.safetensors",
     "model.safetensors.index.json",
-    # Qwen4 ships a tiktoken tokenizer at the root and the HF `tokenizers`
-    # version TorchTitan reads (tokenizer.json) only under tokenizer-compat/.
-    "tokenizer-compat/*",
 ]
-
-# Files of tokenizer-compat/ copied to the model folder (TorchTitan reads the
-# tokenizer from hf_assets_path, next to the weights).
-COMPAT_DIR = "tokenizer-compat"
 
 _WORDS = (
     "the model reads a long question about a training run and answers with a "
@@ -78,24 +71,7 @@ def download_model(recipe: str) -> None:
         allow_patterns=HF_PATTERNS,
         token=_token(),
     )
-    use_compat_tokenizer(dest)
     print(f"{repo_id} at {dest}")
-
-
-def use_compat_tokenizer(dest) -> None:
-    """When the repo has a tokenizer-compat/ (Qwen4: tiktoken at the root), put
-    its files (tokenizer.json, its tokenizer_config.json, chat template) at the
-    root, where TorchTitan's HuggingFaceTokenizer looks. Done after every
-    download: snapshot_download may restore the root tokenizer_config.json."""
-    import shutil
-
-    compat = dest / COMPAT_DIR
-    if not (compat / "tokenizer.json").exists():
-        return
-    for file in sorted(compat.iterdir()):
-        if file.is_file():
-            shutil.copy2(file, dest / file.name)
-    print(f"tokenizer: {compat} -> {dest}")
 
 
 def main():
