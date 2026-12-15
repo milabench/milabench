@@ -13,6 +13,7 @@ import sys
 sys.path.append(os.path.join(os.path.dirname(__file__), "gflownet", "src"))
 
 import numpy as np
+import torch
 import torch.nn as nn
 import torchcompat.core as accelerator
 from gflownet.config import Config, init_empty
@@ -25,6 +26,31 @@ from torch.utils.data import DataLoader, Dataset
 
 from benchmate.metrics import StopProgram
 from benchmate.observer import BenchObserver
+
+
+# gflownet pins the buffers it shares with its worker processes with cudaHostRegister,
+# which needs a CUDA driver: without a GPU use plain shared memory
+from gflownet.utils import multiprocessing_proxy as _mp_proxy
+
+
+class SharedCPUBuffer(_mp_proxy.SharedPinnedBuffer):
+    def __init__(self, size):
+        self.size = size
+        self.buffer = torch.empty(size, dtype=torch.uint8)
+        self.buffer.share_memory_()
+        self.lock = _mp_proxy.mp.Lock()
+        self.do_unreg = False
+
+    def __del__(self):
+        pass
+
+
+if not torch.cuda.is_available():
+    # data_source imports the class by name: replace both references
+    from gflownet.data import data_source as _data_source
+
+    _mp_proxy.SharedPinnedBuffer = SharedCPUBuffer
+    _data_source.SharedPinnedBuffer = SharedCPUBuffer
 
 
 # The rate is nodes per second. The molecules grow as the policy learns, so the rate rises
