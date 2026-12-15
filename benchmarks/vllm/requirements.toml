@@ -22,6 +22,10 @@ dependencies = [
     # which compute nodes do not have. Same version as flashinfer-python, set in the pin files.
     "flashinfer-jit-cache",
     "torchcodec",
+    # vLLM's qwen3_5 / qwen3_vl models (imported by Qwen3.8 Flash-Next) load transformers' Qwen2-VL
+    # image processor, which imports torchvision: without it the server fails at model inspection
+    # ("No module named 'torchvision'") in a venv where no other bench installed it
+    "torchvision",
 ]
 
 [rocm]
