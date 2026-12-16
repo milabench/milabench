@@ -15,7 +15,7 @@ Both use all available GPUs via `--tensor-parallel-size "{gpu_count}"`.
 
 ## Offline mode (`offline: true`, `offline.py`)
 
-Entries with `offline: true` (`offline-qwen38-27b-{bf16,fp8,fp4}-gpus`,
+Entries with `offline: true` (`offline-qwen38-27b-{bf16,fp8,fp4}-gpus`, one engine per GPU,
 `offline-qwen4-35b-a3b-*`) run vLLM's engine in-process instead of a server:
 `offline.py` gets the entry's plain `argv` (the `server` / `client` sections are
 not used). Same checkpoints as the matching `serving-*` entries, fed like

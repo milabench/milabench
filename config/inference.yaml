@@ -617,15 +617,17 @@ _offline-precision:
     --observations: 40
     --max-model-len: 16384
 
+# One engine per GPU: the 27B checkpoint fits one GPU in BF16 (~54 GB). Split
+# over 8 GPUs (TP 8) the per-GPU GEMMs were too small for FP8 / FP4 to pay off:
+# BF16 came out fastest, with the GPUs at half power.
 _offline-qwen38-27b:
   inherits: _offline-precision
   tags:
     - dense
   plan:
-    method: njobs
-    n: 1
+    method: per_gpu
   argv:
-    --tensor-parallel-size: "{gpu_count}"
+    --tensor-parallel-size: 1
 
 offline-qwen38-27b-bf16-gpus:
   inherits: _offline-qwen38-27b
