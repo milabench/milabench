@@ -149,7 +149,9 @@ def _precision_transforms(model, opts: Options, *, moe: bool):
     if opts.precision == "mxfp8":
         transforms = [MXFP8LinearTransform(fqns=fqns)]
         if moe:
-            transforms.append(MXFP8GroupedLinearTransform())
+            # sm_100's CuTeDSL quantize kernel needs token groups in multiples of
+            # 128 (the default 32 asserts "M must be divisible by 128").
+            transforms.append(MXFP8GroupedLinearTransform(pad_multiple=128))
     else:
         transforms = [NVFP4LinearTransform(fqns=fqns)]
         if moe:
