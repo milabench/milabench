@@ -121,8 +121,9 @@ def feedback_step(m, n, dtype, mm, device):
 def fp4_step(m, n, dtype, mm, device):
     """Two (m x n) @ (n x n) products with fp4 inputs and bf16 outputs.
 
-    fp4 is only a storage format for the inputs, the GEMM cannot write fp4,
-    so unlike the other dtypes the output is never fed back as input.
+    The tensor cores multiply the fp4 values directly, but fp4 is an input-only
+    format: the GEMM cannot write fp4, so unlike the other dtypes the output is
+    never fed back as input.
 
     * CUDA: NVFP4, one e4m3 scale per 16 values (Blackwell)
     * ROCm: MXFP4, one e8m0 scale per 32 values (MI350 series, ROCm >= 7.0)
@@ -154,6 +155,26 @@ def fp4_step(m, n, dtype, mm, device):
     def step():
         for _ in range(2):
             mm(x, a.t(), scale_a=scale_x, scale_b=scale_a, out_dtype=out.dtype, out=out)
+
+    return step
+
+
+def int8_step(m, n, dtype, mm, device):
+    """Two (m x n) @ (n x n) products with int8 inputs and int32 outputs.
+
+    Like fp4, the output (int32) cannot be the input of the next product,
+    so both products reuse the same inputs.
+    """
+    # CUDA requires m > 16 and n a multiple of 8
+    assert m > 16 and n % 8 == 0, "int8 requires m > 16 and n % 8 == 0"
+
+    x = torch.randint(-128, 128, (m, n), dtype=dtype, device=device)
+    a = torch.randint(-128, 128, (n, n), dtype=dtype, device=device)
+    out = torch.empty((m, n), dtype=torch.int32, device=device)
+
+    def step():
+        for _ in range(2):
+            mm(x, a, out=out)
 
     return step
 
@@ -192,6 +213,8 @@ def main():
         "fp32": (torch.float32, default_mm, feedback_step),
         "fp8": (torch.float8_e4m3fn, mxfp_mm, feedback_step),
         "fp4": (torch.float4_e2m1fn_x2, torch._scaled_mm, fp4_step),
+        # rate is in Tops for int8
+        "int8": (torch.int8, torch._int_mm, int8_step),
     }
 
     parser = ArgumentParser()

@@ -31,6 +31,17 @@ fp4:
     --n: 8192
     --dtype: fp4
 
+# int8 inputs, int32 outputs (torch._int_mm), rate in Tops
+int8:
+  inherits: _flops
+
+  argv:
+    --number: 30
+    --repeat: 90
+    --m: 8192
+    --n: 8192
+    --dtype: int8
+
 fp8:
   inherits: _flops
 

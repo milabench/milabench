@@ -186,6 +186,10 @@ fp4:
   enabled: true
   weight: 0.0
 
+int8:
+  enabled: true
+  weight: 0.0
+
 fp8:
   enabled: true
   weight: 0.0
