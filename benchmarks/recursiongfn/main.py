@@ -14,6 +14,13 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "gflownet", "src"))
 
 import numpy as np
 import torch
+
+if not torch.cuda.is_available():
+    # pyarrow (loaded through gflownet's dependencies) allocates with its bundled jemalloc,
+    # whose threads abort the process at exit on CPU ("terminate called without an active
+    # exception"): the run fails after its measurements. Set before pyarrow is imported.
+    os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
+
 import torch.nn as nn
 import torchcompat.core as accelerator
 from gflownet.config import Config, init_empty
