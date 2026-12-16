@@ -72,6 +72,20 @@ def _not_none(sample) -> bool:
     return sample is not None
 
 
+# Chat renderer per recipe (None: the tokenizer's chat template). Qwen3.8's template
+# closes the generation prompt's "<think>\n" into "<think>\n\n</think>\n\n" in the
+# full chat, and "\n\n" is one token: the prompt is not a token prefix of the
+# chat, which ChatProcessor's template path requires. The renderer gives the
+# assistant-turn mask directly. Qwen4's tokenizer-compat template passes the check.
+def _renderer(recipe: str):
+    if recipe.startswith("qwen38"):
+        from renderers import Qwen38RendererConfig
+        from torchtitan.components.renderer import from_renderers
+
+        return from_renderers(Qwen38RendererConfig(enable_thinking=False))
+    return None
+
+
 def _sft_dataloader(opts: Options) -> GrainDataLoader.Config:
     return GrainDataLoader.Config(
         dataset=FirstFitPackingConfig(
@@ -81,7 +95,9 @@ def _sft_dataloader(opts: Options) -> GrainDataLoader.Config:
                     split="train",
                     load_dataset_kwargs={"data_files": str(sft_data_file())},
                 ),
-                processor=ChatProcessor.Config(messages_fn=_sft_messages),
+                processor=ChatProcessor.Config(
+                    messages_fn=_sft_messages, renderer=_renderer(opts.recipe)
+                ),
                 post_filters=(_not_none,),
             ),
         ),
