@@ -61,27 +61,20 @@ export UV_HTTP_RETRIES=${UV_HTTP_RETRIES:-10}
 [[ -x $MILABENCH_BASE/venv/comfyui/bin/python ]] && export MILABENCH_COMFY_PYTHON=${MILABENCH_COMFY_PYTHON:-$MILABENCH_BASE/venv/comfyui/bin/python}
 [[ -d $MILABENCH_BASE/extra/llamacpp/llama.cpp ]] && export MILABENCH_LLAMACPP_ROOT=${MILABENCH_LLAMACPP_ROOT:-$MILABENCH_BASE/extra/llamacpp/llama.cpp}
 
-# Intel XPU: torch.compile (Inductor + triton-xpu) builds its kernel launchers against Level Zero: it includes
-# level_zero/ze_api.h and links -lze_loader, both from libze-dev. Without them (a machine with only the runtime,
-# libze1) vLLM's engine dies at start. No root needed: unpack the .deb under $MILABENCH_BASE/extra/level-zero
-#   cd $(mktemp -d) && apt-get download libze-dev && dpkg -x libze-dev_*.deb $MILABENCH_BASE/extra/level-zero
-# run.sh then puts its headers on CPATH and a libze_loader.so link (the .deb's is relative) on LIBRARY_PATH.
-# Forward both to the benchmarks: system.env CPATH / LIBRARY_PATH: "<FORWARD>" (config/examples/system.xpu.yaml).
+# Intel XPU: torch.compile (Inductor + triton-xpu) builds kernel launchers against Level Zero (headers and
+# -lze_loader from libze-dev) and runs ocloc (intel-ocloc). Without them vLLM's engine dies at start. Without root,
+# scripts/homelab/xpu_dev.sh unpacks both under $MILABENCH_BASE/extra/xpu-dev: put it on the paths, and forward
+# them to the benchmarks (system.env, config/examples/system.xpu.yaml)
 if [[ $MILABENCH_GPU_ARCH == xpu ]]; then
-    LZ=$MILABENCH_BASE/extra/level-zero
-    if [[ ! -f /usr/include/level_zero/ze_api.h ]]; then
-        if [[ -f $LZ/usr/include/level_zero/ze_api.h ]]; then
-            export CPATH=$LZ/usr/include${CPATH:+:$CPATH}
-        else
-            echo "no Level Zero headers (libze-dev): torch.compile will fail, see the comment above this line in $0" >&2
-        fi
-    fi
-    if ! ldconfig -p | grep -q "libze_loader.so "; then
-        ZE=$(ldconfig -p | awk '/libze_loader\.so\.1 /{print $NF; exit}')
-        if [[ -n $ZE ]]; then
-            mkdir -p "$MILABENCH_BASE/extra/xpu-lib" && ln -sfn "$ZE" "$MILABENCH_BASE/extra/xpu-lib/libze_loader.so"
-            export LIBRARY_PATH=$MILABENCH_BASE/extra/xpu-lib${LIBRARY_PATH:+:$LIBRARY_PATH}
-        fi
+    XPU_DEV=$MILABENCH_BASE/extra/xpu-dev
+    if [[ -d $XPU_DEV/usr ]]; then
+        XPU_LIB=$(ls -d "$XPU_DEV"/usr/lib/*-linux-gnu | head -1)
+        export PATH=$XPU_DEV/usr/bin:$PATH
+        export CPATH=$XPU_DEV/usr/include${CPATH:+:$CPATH}
+        export LIBRARY_PATH=$XPU_LIB${LIBRARY_PATH:+:$LIBRARY_PATH}
+        export LD_LIBRARY_PATH=$XPU_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    elif ! command -v ocloc >/dev/null || [[ ! -f /usr/include/level_zero/ze_api.h ]]; then
+        echo "no ocloc / Level Zero headers: torch.compile will fail (apt install libze-dev intel-ocloc, or scripts/homelab/xpu_dev.sh)" >&2
     fi
 fi
 

@@ -4,11 +4,13 @@ system:
   sshkey: ~/.ssh/id_ed25519
 
   env:
-    # without libze-dev (only the Level Zero runtime) scripts/homelab/run.sh points these at a user copy of its
-    # headers and a libze_loader.so link: torch.compile (Inductor + triton-xpu) compiles and links its kernel
-    # launchers against Level Zero, and vLLM's engine fails at start without them
+    # scripts/homelab/run.sh points these (and PATH, for ocloc) at $MILABENCH_BASE/extra/xpu-dev (scripts/homelab/
+    # xpu_dev.sh: libze-dev and intel-ocloc without root): torch.compile (Inductor + triton-xpu) compiles its kernel
+    # launchers against Level Zero and runs ocloc, and vLLM's engine fails at start without them. A local benchmark
+    # inherits them; forwarded here for the remote ones. Not PATH: system.env would win over the venv's own PATH.
     CPATH: "<FORWARD>"
     LIBRARY_PATH: "<FORWARD>"
+    LD_LIBRARY_PATH: "<FORWARD>"
 
   nodes:
     - name: local
