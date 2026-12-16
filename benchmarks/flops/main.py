@@ -103,35 +103,68 @@ def mxfp_rowwise_mm(x, a, out, device):
         scale_b=torch.ones((n, 1), device=device)
     )
 
-def mxfp_blockwise_fp4_mm(x, a, out, device):
-    # For RowWise scaling, a and b should be float8, 
-    #   scales should be float, scale_a should be (8192, 1) and scale_b should be (1, 8192), and both should be contiguous.
-    _, n = x.shape()
-
-    n = n * n / 8
-
-    scale_a = torch.ones(n, device=device, dtype=torch.float8_e4m3fn),
-    scale_b = torch.ones(n, device=device, dtype=torch.float8_e4m3fn),
-
-    return torch._scaled_mm(
-        x,          # float4
-        a.t(),      # float4
-        out_dtype=torch.bfloat16,
-        scale_a=scale_a,
-        scale_b=scale_b
-    )
-
-
-
-def f(N, R=30, m=5000000, n=256, unit=TERA, dtype_mm=torch.float32, log=None):
-    device = accelerator.fetch_device(0)
-
-    empty_cache()
-    dtype, mm = dtype_mm
-
+def feedback_step(m, n, dtype, mm, device):
+    """Two (m x n) @ (n x n) products, the output of one is the input of the next"""
     a = torch.eye(n, dtype=torch.float32, device=device).to(dtype)
     x = torch.randn((m, n), dtype=torch.float32, device=device).to(dtype)
     y = torch.zeros_like(x)
+
+    def step():
+        # No allocation in main loop using dual-out strategy
+        nonlocal x, y
+        y = mm(x, a, out=y, device=device)
+        x = mm(y, a, out=x, device=device)
+
+    return step
+
+
+def fp4_step(m, n, dtype, mm, device):
+    """Two (m x n) @ (n x n) products with fp4 inputs and bf16 outputs.
+
+    fp4 is only a storage format for the inputs, the GEMM cannot write fp4,
+    so unlike the other dtypes the output is never fed back as input.
+
+    * CUDA: NVFP4, one e4m3 scale per 16 values (Blackwell)
+    * ROCm: MXFP4, one e8m0 scale per 32 values (MI350 series, ROCm >= 7.0)
+    """
+    if torch.version.hip:
+        block, scale_dtype = 32, torch.float8_e8m0fnu
+    else:
+        block, scale_dtype = 16, torch.float8_e4m3fn
+
+    # K has to be a multiple of 128 on ROCm, M & N multiples of 16
+    assert m % 16 == 0 and n % 128 == 0, "fp4 requires m % 16 == 0 and n % 128 == 0"
+
+    def fp4_randn(rows):
+        # float4_e2m1fn_x2 packs 2 values per byte along the last dimension,
+        # it has no inf/nan so any byte is a valid pair
+        data = torch.randint(0, 256, (rows, n // 2), dtype=torch.uint8, device=device)
+        return data.view(dtype)
+
+    def unit_scales(rows):
+        # rows are padded to 128, blocks to 4
+        rows = -(-rows // 128) * 128
+        blocks = -(-n // (block * 4)) * 4
+        return torch.ones(rows * blocks, dtype=scale_dtype, device=device)
+
+    x, a = fp4_randn(m), fp4_randn(n)
+    scale_x, scale_a = unit_scales(m), unit_scales(n)
+    out = torch.empty((m, n), dtype=torch.bfloat16, device=device)
+
+    def step():
+        for _ in range(2):
+            mm(x, a.t(), scale_a=scale_x, scale_b=scale_a, out_dtype=out.dtype, out=out)
+
+    return step
+
+
+def f(N, R=30, m=5000000, n=256, unit=TERA, dtype_mm=(torch.float32, default_mm, feedback_step), log=None):
+    device = accelerator.fetch_device(0)
+
+    empty_cache()
+    dtype, mm, make_step = dtype_mm
+
+    step = make_step(m, n, dtype, mm, device)
 
     F = N * (2 * m * n * n + 2 * m * n * n)
 
@@ -140,11 +173,7 @@ def f(N, R=30, m=5000000, n=256, unit=TERA, dtype_mm=torch.float32, log=None):
         ts = -time.time()
 
         for _ in range(N):
-            # No allocation in main loop using dual-out strategy
-            
-            y = mm(x, a, out=y, device=device)
-            x = mm(y, a, out=x, device=device)
-            
+            step()
             accelerator.mark_step()
 
         synchronize()
@@ -158,12 +187,11 @@ def f(N, R=30, m=5000000, n=256, unit=TERA, dtype_mm=torch.float32, log=None):
 
 def main():
     dtypes = {
-        "bf16": (torch.bfloat16, default_mm),
-        "fp16": (torch.float16, default_mm),
-        "fp32": (torch.float32, default_mm),
-        "fp8": (torch.float8_e4m3fn , mxfp_mm),
-        
-        "fp4": (torch.float4_e2m1fn_x2, mxfp_blockwise_fp4_mm),
+        "bf16": (torch.bfloat16, default_mm, feedback_step),
+        "fp16": (torch.float16, default_mm, feedback_step),
+        "fp32": (torch.float32, default_mm, feedback_step),
+        "fp8": (torch.float8_e4m3fn, mxfp_mm, feedback_step),
+        "fp4": (torch.float4_e2m1fn_x2, torch._scaled_mm, fp4_step),
     }
 
     parser = ArgumentParser()

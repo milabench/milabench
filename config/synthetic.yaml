@@ -20,6 +20,17 @@ _flops:
     --repeat: 90
 
 
+# NVFP4 on NVIDIA (Blackwell), MXFP4 on AMD (MI350 series, ROCm >= 7.0)
+fp4:
+  inherits: _flops
+
+  argv:
+    --number: 60
+    --repeat: 90
+    --m: 8192
+    --n: 8192
+    --dtype: fp4
+
 fp8:
   inherits: _flops
 
