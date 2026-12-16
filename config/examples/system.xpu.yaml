@@ -4,9 +4,10 @@ system:
   sshkey: ~/.ssh/id_ed25519
 
   env:
-    # scripts/homelab/run.sh puts a libze_loader.so link on LIBRARY_PATH when the machine has only the Level Zero
-    # runtime (libze1, no libze-dev): torch.compile (Inductor + triton-xpu) links its kernel launchers with
-    # -lze_loader, and vLLM's engine fails at start without it
+    # without libze-dev (only the Level Zero runtime) scripts/homelab/run.sh points these at a user copy of its
+    # headers and a libze_loader.so link: torch.compile (Inductor + triton-xpu) compiles and links its kernel
+    # launchers against Level Zero, and vLLM's engine fails at start without them
+    CPATH: "<FORWARD>"
     LIBRARY_PATH: "<FORWARD>"
 
   nodes:

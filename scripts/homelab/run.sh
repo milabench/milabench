@@ -61,14 +61,27 @@ export UV_HTTP_RETRIES=${UV_HTTP_RETRIES:-10}
 [[ -x $MILABENCH_BASE/venv/comfyui/bin/python ]] && export MILABENCH_COMFY_PYTHON=${MILABENCH_COMFY_PYTHON:-$MILABENCH_BASE/venv/comfyui/bin/python}
 [[ -d $MILABENCH_BASE/extra/llamacpp/llama.cpp ]] && export MILABENCH_LLAMACPP_ROOT=${MILABENCH_LLAMACPP_ROOT:-$MILABENCH_BASE/extra/llamacpp/llama.cpp}
 
-# Intel XPU: torch.compile (Inductor + triton-xpu) links its kernel launchers with -lze_loader, the dev symlink of
-# the Level Zero loader (libze-dev). A machine with only the runtime (libze1) has libze_loader.so.1: link it in a
-# folder of our own and put it on LIBRARY_PATH (forward it to the benchmarks: system.env LIBRARY_PATH: "<FORWARD>")
-if [[ $MILABENCH_GPU_ARCH == xpu ]] && ! ldconfig -p | grep -q "libze_loader.so "; then
-    ZE=$(ldconfig -p | awk '/libze_loader\.so\.1 /{print $NF; exit}')
-    if [[ -n $ZE ]]; then
-        mkdir -p "$MILABENCH_BASE/extra/xpu-lib" && ln -sfn "$ZE" "$MILABENCH_BASE/extra/xpu-lib/libze_loader.so"
-        export LIBRARY_PATH=$MILABENCH_BASE/extra/xpu-lib${LIBRARY_PATH:+:$LIBRARY_PATH}
+# Intel XPU: torch.compile (Inductor + triton-xpu) builds its kernel launchers against Level Zero: it includes
+# level_zero/ze_api.h and links -lze_loader, both from libze-dev. Without them (a machine with only the runtime,
+# libze1) vLLM's engine dies at start. No root needed: unpack the .deb under $MILABENCH_BASE/extra/level-zero
+#   cd $(mktemp -d) && apt-get download libze-dev && dpkg -x libze-dev_*.deb $MILABENCH_BASE/extra/level-zero
+# run.sh then puts its headers on CPATH and a libze_loader.so link (the .deb's is relative) on LIBRARY_PATH.
+# Forward both to the benchmarks: system.env CPATH / LIBRARY_PATH: "<FORWARD>" (config/examples/system.xpu.yaml).
+if [[ $MILABENCH_GPU_ARCH == xpu ]]; then
+    LZ=$MILABENCH_BASE/extra/level-zero
+    if [[ ! -f /usr/include/level_zero/ze_api.h ]]; then
+        if [[ -f $LZ/usr/include/level_zero/ze_api.h ]]; then
+            export CPATH=$LZ/usr/include${CPATH:+:$CPATH}
+        else
+            echo "no Level Zero headers (libze-dev): torch.compile will fail, see the comment above this line in $0" >&2
+        fi
+    fi
+    if ! ldconfig -p | grep -q "libze_loader.so "; then
+        ZE=$(ldconfig -p | awk '/libze_loader\.so\.1 /{print $NF; exit}')
+        if [[ -n $ZE ]]; then
+            mkdir -p "$MILABENCH_BASE/extra/xpu-lib" && ln -sfn "$ZE" "$MILABENCH_BASE/extra/xpu-lib/libze_loader.so"
+            export LIBRARY_PATH=$MILABENCH_BASE/extra/xpu-lib${LIBRARY_PATH:+:$LIBRARY_PATH}
+        fi
     fi
 fi
 
