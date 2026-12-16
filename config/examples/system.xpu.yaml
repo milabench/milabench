@@ -1,0 +1,16 @@
+# Intel XPU (Arc Pro B70 / Battlemage, Data Center GPU Max), one machine.
+system:
+  arch: xpu
+  sshkey: ~/.ssh/id_ed25519
+
+  env:
+    # scripts/homelab/run.sh puts a libze_loader.so link on LIBRARY_PATH when the machine has only the Level Zero
+    # runtime (libze1, no libze-dev): torch.compile (Inductor + triton-xpu) links its kernel launchers with
+    # -lze_loader, and vLLM's engine fails at start without it
+    LIBRARY_PATH: "<FORWARD>"
+
+  nodes:
+    - name: local
+      ip: 127.0.0.1
+      main: true
+      user: username

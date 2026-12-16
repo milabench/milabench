@@ -61,6 +61,17 @@ export UV_HTTP_RETRIES=${UV_HTTP_RETRIES:-10}
 [[ -x $MILABENCH_BASE/venv/comfyui/bin/python ]] && export MILABENCH_COMFY_PYTHON=${MILABENCH_COMFY_PYTHON:-$MILABENCH_BASE/venv/comfyui/bin/python}
 [[ -d $MILABENCH_BASE/extra/llamacpp/llama.cpp ]] && export MILABENCH_LLAMACPP_ROOT=${MILABENCH_LLAMACPP_ROOT:-$MILABENCH_BASE/extra/llamacpp/llama.cpp}
 
+# Intel XPU: torch.compile (Inductor + triton-xpu) links its kernel launchers with -lze_loader, the dev symlink of
+# the Level Zero loader (libze-dev). A machine with only the runtime (libze1) has libze_loader.so.1: link it in a
+# folder of our own and put it on LIBRARY_PATH (forward it to the benchmarks: system.env LIBRARY_PATH: "<FORWARD>")
+if [[ $MILABENCH_GPU_ARCH == xpu ]] && ! ldconfig -p | grep -q "libze_loader.so "; then
+    ZE=$(ldconfig -p | awk '/libze_loader\.so\.1 /{print $NF; exit}')
+    if [[ -n $ZE ]]; then
+        mkdir -p "$MILABENCH_BASE/extra/xpu-lib" && ln -sfn "$ZE" "$MILABENCH_BASE/extra/xpu-lib/libze_loader.so"
+        export LIBRARY_PATH=$MILABENCH_BASE/extra/xpu-lib${LIBRARY_PATH:+:$LIBRARY_PATH}
+    fi
+fi
+
 # container runtime of the SWE-bench / QualityBench code tasks: podman when it answers
 if [[ -z ${MILABENCH_CONTAINER:-} ]] && podman info >/dev/null 2>&1; then export MILABENCH_CONTAINER=podman; fi
 
