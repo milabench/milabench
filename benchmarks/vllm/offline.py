@@ -215,7 +215,23 @@ def main(argv=None):
                 f"of {args.input_len}+{args.output_len} tokens: the rate is below the batch's",
                 flush=True,
             )
+
+    # Stop the engine processes now, while stdout is open: left to vLLM's exit-time
+    # finalizer, its shutdown logs to a closed stream, and the tracebacks that prints
+    # mark the bench as failed although every observation is in.
+    shutdown(llm)
     return 0
+
+
+def shutdown(llm):
+    import gc
+
+    try:
+        llm.llm_engine.engine_core.shutdown()
+    except Exception as exc:  # the finalizer still runs at exit
+        print(f"engine shutdown: {exc!r}", flush=True)
+    del llm
+    gc.collect()
 
 
 if __name__ == "__main__":
