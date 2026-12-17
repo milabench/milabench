@@ -273,6 +273,9 @@ def run_batch(server, workflow, sets, count, timeout=3600):
 
 
 def prepare_voir():
+    from benchmate.torch_compat import patch
+
+    patch()  # torch >= 2.15 on XPU: torchcompat's import needs torch.xpu.amp
     import torchcompat.core as accelerator
     from benchmate.observer import BenchObserver
     from benchmate.monitor import bench_monitor

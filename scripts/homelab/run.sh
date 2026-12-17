@@ -105,6 +105,9 @@ if [[ -z ${INSTALL_ARGS+x} ]]; then
     INSTALL_ARGS=()
     if [[ $(uname -m) == aarch64 && $MILABENCH_GPU_ARCH == cuda ]]; then
         INSTALL_ARGS=(--variant unpinned --set torch=2.14.0 cuda=130)
+    elif [[ $MILABENCH_GPU_ARCH == xpu ]] && ! ls "$MILABENCH_SRC"/.pin/constraints.xpu.torch2150.txt >/dev/null 2>&1; then
+        # Intel XPU: no lockfile for torch 2.15 + xpu (.pin has torch 2.10 only), the platform constraints apply
+        INSTALL_ARGS=(--variant unpinned)
     fi
 else
     read -r -a INSTALL_ARGS <<< "$INSTALL_ARGS"

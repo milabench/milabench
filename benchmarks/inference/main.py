@@ -32,7 +32,10 @@ class SFAudio(Audio):
 from argklass import ArgumentParser
 from argklass.arguments import argument
 import torch
-import torchcompat.core as accelerator
+from benchmate.torch_compat import patch
+
+patch()  # torch >= 2.15 on XPU: torchcompat's import needs torch.xpu.amp
+import torchcompat.core as accelerator  # noqa: E402
 from torch.utils.data import DataLoader
 
 from benchmate.dataset import RepeatDataset
