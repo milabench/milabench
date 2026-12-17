@@ -8,7 +8,6 @@ only ``--recipe`` matters here. Needs internet access; the runs are offline.
 import argparse
 import json
 import os
-import random
 
 # make_env sets the runs offline; prepare is the step that downloads.
 os.environ["HF_HUB_OFFLINE"] = "0"
@@ -36,35 +35,59 @@ HF_PATTERNS = [
 # tokenizer from hf_assets_path, next to the weights).
 COMPAT_DIR = "tokenizer-compat"
 
-_WORDS = (
-    "the model reads a long question about a training run and answers with a "
-    "detailed explanation of throughput memory precision batches gradients "
-    "optimizer steps tokens experts attention layers kernels and accelerators"
-).split()
-
-SAMPLES = 4000
+# Real single-turn chats: the first user/assistant exchange of UltraChat 200k
+# (MIT), read from the first parquet file of the split only (not streamed:
+# the streaming reader aborts the interpreter at exit). Questions and answers run
+# from a few dozen to a couple of thousand tokens, so microbatches pack several
+# documents of different sizes.
+SFT_DATASET = "HuggingFaceH4/ultrachat_200k"
+SFT_SPLIT = "train_sft"
+SAMPLES = 40_000  # ~16M tokens: about 250 steps of 8 GPUs x 2 x 4096 tokens
 
 
 def _token():
     return os.environ.get("MILABENCH_HF_TOKEN") or os.environ.get("HF_TOKEN")
 
 
+def _first_exchange(messages):
+    """(question, answer) of the first user turn and the assistant reply after it."""
+    for user, reply in zip(messages, messages[1:]):
+        if user.get("role") == "user" and reply.get("role") == "assistant":
+            q, a = (user.get("content") or "").strip(), (reply.get("content") or "").strip()
+            return (q, a) if q and a else None
+    return None
+
+
 def stage_sft_dataset() -> None:
-    """Synthetic single-turn chats with a spread of lengths (about 150 to 2,000
-    tokens each), so microbatches pack several documents of different sizes."""
+    """Write SAMPLES real chats as {"question", "answer"} lines (sft_data_file())."""
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download, list_repo_files
+
     target = sft_data_file()
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    rng = random.Random(0)
+    files = sorted(f for f in list_repo_files(SFT_DATASET, repo_type="dataset", token=_token())
+                   if f.endswith(".parquet") and f"/{SFT_SPLIT}-" in f"/{f.rsplit('/', 1)[-1]}")
+    if not files:
+        raise SystemExit(f"{SFT_DATASET}: no parquet file for split {SFT_SPLIT}")
+    local = hf_hub_download(SFT_DATASET, files[0], repo_type="dataset", token=_token())
+    rows = pq.read_table(local, columns=["messages"]).to_pylist()
     tmp = target.with_suffix(".tmp")
+    n = 0
     with open(tmp, "w") as fp:
-        for i in range(SAMPLES):
-            question = " ".join(rng.choices(_WORDS, k=rng.randint(20, 200)))
-            answer = " ".join(rng.choices(_WORDS, k=rng.randint(100, 1400)))
-            fp.write(json.dumps({"question": f"{i}: {question}?", "answer": answer}) + "\n")
+        for row in rows:
+            pair = _first_exchange(row["messages"])
+            if pair is None:
+                continue
+            fp.write(json.dumps({"question": pair[0], "answer": pair[1]}) + "\n")
+            n += 1
+            if n == SAMPLES:
+                break
+    if n < SAMPLES:
+        raise SystemExit(f"{SFT_DATASET}: only {n} usable chats, expected {SAMPLES}")
     tmp.rename(target)
-    print(f"Staged SFT dataset -> {target}")
+    print(f"Staged SFT dataset ({SFT_DATASET}, {n} chats) -> {target}")
 
 
 def download_model(recipe: str) -> None:
