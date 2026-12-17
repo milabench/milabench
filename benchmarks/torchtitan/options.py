@@ -91,4 +91,5 @@ def hf_assets(recipe: str):
 
 
 def sft_data_file():
-    return data_dir() / "sft_precision" / "data.jsonl"
+    # ultrachat.jsonl: real chats (prepare_sft.py); data.jsonl was the earlier synthetic set
+    return data_dir() / "sft_precision" / "ultrachat.jsonl"
