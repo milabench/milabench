@@ -651,10 +651,16 @@ offline-qwen38-27b-fp4-gpus:
     --model-rocm: amd/Qwen3.8-27B-Quark-AWQ-MXFP4
 
 # One engine per GPU (the model fits one GPU: ~57B params with the PLE table)
+# vLLM 0.32.0 (the suite's pin) has no Qwen4MoeForConditionalGeneration, no release has it yet:
+# these run in a venv of their own with vLLM's nightly wheel and its torch, built by the cluster's
+# prepare step (slurm lynx_prepare.sh VLLM_DEV=1), never by `milabench install` (manual_venv).
 _offline-qwen4-35b-a3b:
   inherits: _offline-precision
-  # vLLM 0.32.0 has no Qwen4MoeForConditionalGeneration (see the serving entries)
-  enabled: false
+  install_group: vllm-dev
+  manual_venv: true
+  # the nightly venv is CUDA only
+  requires_capabilities:
+    - "arch == 'cuda'"
   tags:
     - moe
   plan:

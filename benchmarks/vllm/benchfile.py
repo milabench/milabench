@@ -202,6 +202,12 @@ class VLLM(Package):
         return env
 
     async def install(self):
+        if self.config.get("manual_venv"):
+            # a venv built outside milabench (e.g. vLLM's nightly for models no release has, see
+            # config/inference.yaml): installing the pinned requirements would replace its vLLM / torch
+            group = self.config.get("install_group")
+            await self.message(f"{self.config['name']}: install_group {group} has a manual venv ({self.dirs.venv}), not installed")
+            return
         await super().install()
 
     async def prepare(self):

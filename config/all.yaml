@@ -316,15 +316,16 @@ offline-qwen38-27b-fp4-gpus:
   weight: 0
 
 offline-qwen4-35b-a3b-bf16-gpus:
-  enabled: false
+  # vLLM nightly venv (install_group vllm-dev, see inference.yaml)
+  enabled: true
   weight: 0
 
 offline-qwen4-35b-a3b-fp8-gpus:
-  enabled: false
+  enabled: true
   weight: 0
 
 offline-qwen4-35b-a3b-fp4-gpus:
-  enabled: false
+  enabled: true
   weight: 0
 
 ##################
