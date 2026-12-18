@@ -7,3 +7,4 @@ vllm[audio]
 # flashinfer-cubin
 # flashinfer-jit-cache
 torchcodec
+torchvision

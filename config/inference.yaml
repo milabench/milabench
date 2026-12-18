@@ -109,6 +109,337 @@ vllm-moe-code-gpus:
       # it OOMs right after the KV cache is allocated (1x8xH100_run_9e80e0cd)
       --gpu-memory-utilization: 0.88
 
+# -----------------------------------------------------------------------------
+# Large-model serving (moved from benchmarks/vllm/dev.yaml)
+#
+# One 8 GPU node, random prompts (1024 in / 128 out), 64 concurrent requests.
+# Same benchmark name on every vendor, vendor-optimal server: vLLM on CUDA,
+# ATOM on ROCm for Kimi-K3 / GLM-5.2 (variants), vLLM everywhere for Qwen3.8.
+# Besides the rate, each client pass logs a pass_summary event (output / total
+# tok/s, TTFT, TPOT, ITL by context position).
+# -----------------------------------------------------------------------------
+
+_serving:
+  inherits: _vllm
+  num_machines: 1
+  max_duration: 3600
+  plan:
+    method: njobs
+    n: 1
+
+  client:
+    argv:
+      --dataset-name: random
+      --request-rate: inf
+      --label: milabench
+      --backend: openai
+      --ready-check-timeout-sec: 3600
+      --trust-remote-code: true
+
+serving-moe-kimi-k3-mxfp4-gpus:
+  inherits: _serving
+  tags:
+    - inference
+    - vllm
+    - serving
+    - multigpu
+    - moe
+    - mxfp4
+  requires_capabilities:
+    - "arch in ('cuda', 'rocm')"
+    - "gpu.get('count', 0) >= 8"
+    # 198 GB per GPU at TP8 once loaded (MI355X, ATOM): needs 8x 288 GB. 8x B200 (8x 179 GiB)
+    # cannot hold it: use vllm-moe-kimi-k3-2.8t-mxfp4-nodes (2 nodes) there.
+    # gpu.capacity: MiB of one GPU
+    - "float(str(gpu.get('capacity') or 0).split()[0]) * gpu.get('count', 0) >= 1700000"
+  url: https://huggingface.co/moonshotai/Kimi-K3
+
+  client:
+    argv:
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
+      --max-concurrency: 64
+
+  variants:
+    cuda:
+      server:
+        backend: vllm
+        argv:
+          moonshotai/Kimi-K3: true
+          --trust-remote-code: true
+          --tensor-parallel-size: "{gpu_count}"
+          --max-model-len: 16384
+          --gpu-memory-utilization: 0.9
+      client:
+        argv:
+          --model: moonshotai/Kimi-K3
+
+    rocm:
+      server:
+        backend: atom
+        argv:
+          --model: moonshotai/Kimi-K3
+          -tp: "{gpu_count}"
+          --kv_cache_dtype: fp8
+          --trust-remote-code: true
+          --max-model-len: 16384
+          --max-num-seqs: 64
+          --max-num-batched-tokens: 16384
+          --gpu-memory-utilization: 0.93
+          --block-size: 128
+          --no-enable_prefix_caching: true
+          --enforce-eager: true
+          --online_quant_config: '{"global_quant_config":"ptpc_fp8","exclude_layer":["lm_head","model.embed_tokens","*self_attn.[qkv]_conv1d*","*self_attn.f_b_proj*","*block_sparse_moe.experts*","*block_sparse_moe.routed_expert_*","*vision_tower*","*mm_projector*"]}'
+      client:
+        argv:
+          --model: moonshotai/Kimi-K3
+
+# GLM-5.2 IndexShare MXFP4 (ATOM on MI355 — ROCm/ATOM recipes/GLM-5.md; vLLM on CUDA)
+serving-moe-glm52-mxfp4-gpus:
+  inherits: _serving
+  tags:
+    - inference
+    - vllm
+    - serving
+    - multigpu
+    - moe
+    - mxfp4
+    - indexshare
+  requires_capabilities:
+    - "arch in ('cuda', 'rocm')"
+    - "gpu.get('count', 0) >= 8"
+  url: https://huggingface.co/amd/GLM-5.2-MXFP4
+  env:
+    AITER_QUICK_REDUCE_QUANTIZATION: INT4
+    AITER_USE_FLYDSL_MOE_SORTING: '1'
+
+  client:
+    argv:
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
+      --max-concurrency: 64
+
+  variants:
+    # Same checkpoint as ROCm (Quark OCP MXFP4 experts). On B200, vLLM 0.32 has no working native
+    # W4A4 expert kernel for Quark: the automatic CUTLASS_MXFP4_MXFP4 has no weight conversion
+    # ("Unsupported mxfp4_backend"), flashinfer_trtllm asserts a permute cache quark_moe never passes,
+    # flashinfer_cutlass needs expert biases, triton only supports gpt-oss's swigluoai activation.
+    # Marlin works: experts as MXFP4 weights x BF16 activations (W4A16; ATOM on MI355X runs W4A4).
+    # The non-expert MXFP4 linear layers are emulated on CUDA (quark_ocp_mx: dequantize, BF16 GEMM).
+    # The sparse attention indexer JIT-compiles DeepGEMM kernels: the run needs CUDA_HOME on a CUDA
+    # toolkit (lynx_run.sh / trillium_run.sh point it at the venv's nvidia/cu13).
+    cuda:
+      server:
+        backend: vllm
+        argv:
+          amd/GLM-5.2-MXFP4: true
+          --tensor-parallel-size: "{gpu_count}"
+          --trust-remote-code: true
+          --moe-backend: marlin
+          --kv-cache-dtype: fp8
+          --max-num-seqs: 64
+          --max-num-batched-tokens: 16384
+          --no-enable-prefix-caching: true
+      client:
+        argv:
+          --model: amd/GLM-5.2-MXFP4
+
+    rocm:
+      server:
+        backend: atom
+        argv:
+          --model: amd/GLM-5.2-MXFP4
+          -tp: "{gpu_count}"
+          --kv_cache_dtype: fp8
+          --no-enable_prefix_caching: true
+          --max-num-seqs: 64
+          --max-num-batched-tokens: 16384
+          --enforce-eager: true
+          --online_quant_config: '{"global_quant_config":"ptpc_fp8","exclude_layer":["lm_head","model.embed_tokens","*.mlp.gate","*expert*"]}'
+      client:
+        argv:
+          --model: amd/GLM-5.2-MXFP4
+
+serving-qwen38-flash-next-fp8-gpus:
+  inherits: _serving
+  tags:
+    - inference
+    - vllm
+    - serving
+    - multigpu
+    - moe
+    - fp8
+  url: https://huggingface.co/Qwen/Qwen3.8-Flash-Next-FP8
+
+  client:
+    argv:
+      --model: Qwen/Qwen3.8-Flash-Next-FP8
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
+      --max-concurrency: 64
+
+  server:
+    argv:
+      Qwen/Qwen3.8-Flash-Next-FP8: true
+      # moe/shared_expert_intermediate_size = 640: TP=8 shards it to 80, not a
+      # multiple of the FP8 block (128). Replicate attention, split the experts.
+      --tensor-parallel-size: 1
+      --data-parallel-size: "{gpu_count}"
+      --enable-expert-parallel: true
+      --max-model-len: 262144
+      --kv-cache-dtype: fp8
+      --enable-auto-tool-choice: true
+      --tool-call-parser: qwen3_coder
+      --reasoning-parser: qwen3
+
+  # one entry per arch: an arch missing from variants is skipped (milabench.capability)
+  variants:
+    cuda:
+      server:
+        backend: vllm
+    rocm:
+      server:
+        argv:
+          # vLLM's AMD Qwen4Exp QSA attention requires a BF16 main KV cache
+          --kv-cache-dtype: auto
+
+
+# -----------------------------------------------------------------------------
+# LLM inference across precisions: vLLM server + client (serving-*) and vLLM
+# offline (offline-*, benchmarks/vllm/offline.py), same checkpoints
+# and request shape (random prompts: 1024 tokens in, 128 out, EOS ignored), to
+# compare the two and pick the default. Rate: total tokens (in + out) per second.
+#   bf16: the released bf16 weights
+#   fp8:  Qwen's block FP8 checkpoints (128x128 weight blocks, dynamic activations)
+#   fp4:  W4A4: NVFP4 on CUDA (sensitive layers in FP8), MXFP4 (Quark) on ROCm
+# KV cache in the model dtype (bf16) everywhere: only the GEMM precision changes.
+# Layouts: dense on one engine over all GPUs (TP), MoE one replica per GPU
+# (serving: DP + EP; offline: one engine per GPU).
+# Qwen4-35B-A3B (Qwen4MoeForConditionalGeneration) is only in vLLM main: no
+# release has it (0.35.0 included), the suite pins 0.32.0. Its entries are
+# disabled until the vLLM pin has it.
+# -----------------------------------------------------------------------------
+
+_serving-precision:
+  inherits: _serving
+  tags:
+    - inference
+    - vllm
+    - serving
+    - multigpu
+    - precision-showcase
+  client:
+    argv:
+      --num-prompts: 1984  # 31 waves of 64 (benchserve --min-waves), after 4 warm-up waves
+      --max-concurrency: 64
+
+_serving-qwen38-27b:
+  inherits: _serving-precision
+  tags:
+    - dense
+  server:
+    argv:
+      --tensor-parallel-size: "{gpu_count}"
+      --max-model-len: 16384
+
+serving-qwen38-27b-bf16-gpus:
+  inherits: _serving-qwen38-27b
+  url: https://huggingface.co/Qwen/Qwen3.8-27B
+  server:
+    argv:
+      Qwen/Qwen3.8-27B: true
+  client:
+    argv:
+      --model: Qwen/Qwen3.8-27B
+
+serving-qwen38-27b-fp8-gpus:
+  inherits: _serving-qwen38-27b
+  url: https://huggingface.co/Qwen/Qwen3.8-27B-FP8
+  server:
+    argv:
+      Qwen/Qwen3.8-27B-FP8: true
+  client:
+    argv:
+      --model: Qwen/Qwen3.8-27B-FP8
+
+serving-qwen38-27b-fp4-gpus:
+  inherits: _serving-qwen38-27b
+  url:
+    - https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4
+    - https://huggingface.co/amd/Qwen3.8-27B-Quark-AWQ-MXFP4
+  variants:
+    cuda:
+      server:
+        backend: vllm
+        argv:
+          nvidia/Qwen3.8-27B-NVFP4: true
+      client:
+        argv:
+          --model: nvidia/Qwen3.8-27B-NVFP4
+    rocm:
+      server:
+        backend: vllm
+        argv:
+          amd/Qwen3.8-27B-Quark-AWQ-MXFP4: true
+      client:
+        argv:
+          --model: amd/Qwen3.8-27B-Quark-AWQ-MXFP4
+
+_serving-qwen4-35b-a3b:
+  inherits: _serving-precision
+  # vLLM 0.32.0 has no Qwen4MoeForConditionalGeneration (see above)
+  enabled: false
+  tags:
+    - moe
+  server:
+    argv:
+      # shared_expert_intermediate_size = 512: TP=8 shards it to 64, not a
+      # multiple of the FP8 block (128). Replicate attention, split the experts.
+      --tensor-parallel-size: 1
+      --data-parallel-size: "{gpu_count}"
+      --enable-expert-parallel: true
+      --max-model-len: 16384
+
+serving-qwen4-35b-a3b-bf16-gpus:
+  inherits: _serving-qwen4-35b-a3b
+  url: https://huggingface.co/Qwen/Qwen4-35B-A3B
+  server:
+    argv:
+      Qwen/Qwen4-35B-A3B: true
+  client:
+    argv:
+      --model: Qwen/Qwen4-35B-A3B
+
+serving-qwen4-35b-a3b-fp8-gpus:
+  inherits: _serving-qwen4-35b-a3b
+  url: https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8
+  server:
+    argv:
+      Qwen/Qwen4-35B-A3B-FP8: true
+  client:
+    argv:
+      --model: Qwen/Qwen4-35B-A3B-FP8
+
+serving-qwen4-35b-a3b-fp4-gpus:
+  inherits: _serving-qwen4-35b-a3b
+  url:
+    - https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4
+    - https://huggingface.co/amd/Qwen4-35B-A3B-Quark-MXFP4
+  variants:
+    cuda:
+      server:
+        backend: vllm
+        argv:
+          RedHatAI/Qwen4-35B-A3B-NVFP4: true
+      client:
+        argv:
+          --model: RedHatAI/Qwen4-35B-A3B-NVFP4
+    rocm:
+      server:
+        backend: vllm
+        argv:
+          amd/Qwen4-35B-A3B-Quark-MXFP4: true
+      client:
+        argv:
+          --model: amd/Qwen4-35B-A3B-Quark-MXFP4
+
 _inference:
   inherits: _defaults
   definition:  ../benchmarks/inference
@@ -250,3 +581,110 @@ llama:
    --dataset_name: Milabench/wikitext
    --dataset_config_name: wikitext-103-v1
    --dataset_rev: a79fad1
+
+
+# Offline counterpart of the serving-qwen38-* / serving-qwen4-* entries above:
+# vLLM's engine in-process, no server. benchmarks/vllm/offline.py (vLLM pack,
+# offline: true: runs offline.py with argv; the server / client sections are
+# not used). Fed like llm-chat-completion: batches of --batch-size prompts from
+# a dataset, one LLM.generate call and one rate per batch.
+_offline-precision:
+  inherits: _vllm
+  offline: true
+  max_duration: 3600
+  num_machines: 1
+  tags:
+    - inference
+    - vllm
+    - offline
+    - multigpu
+    - precision-showcase
+  # stop = measured rates (--observations); the --warmup ones are not reported
+  voir:
+    options:
+      stop: 40
+  argv:
+    # the llm-chat-completion prompts
+    --dataset: hendrydong/gpqa_diamond
+    --split: test
+    --field: problem
+    --output-len: 128
+    --batch-size: 256
+    # vLLM's default depends on the GPU (8192 or 16384): pinned
+    --max-num-batched-tokens: 16384
+    # one rate per batch: 5 warm-up + 40 measured batches
+    --warmup: 5
+    --observations: 40
+    --max-model-len: 16384
+
+# One engine per GPU: the 27B checkpoint fits one GPU in BF16 (~54 GB). Split
+# over 8 GPUs (TP 8) the per-GPU GEMMs were too small for FP8 / FP4 to pay off:
+# BF16 came out fastest, with the GPUs at half power.
+_offline-qwen38-27b:
+  inherits: _offline-precision
+  tags:
+    - dense
+  plan:
+    method: per_gpu
+  argv:
+    --tensor-parallel-size: 1
+
+offline-qwen38-27b-bf16-gpus:
+  inherits: _offline-qwen38-27b
+  url: https://huggingface.co/Qwen/Qwen3.8-27B
+  argv:
+    --model: Qwen/Qwen3.8-27B
+
+offline-qwen38-27b-fp8-gpus:
+  inherits: _offline-qwen38-27b
+  url: https://huggingface.co/Qwen/Qwen3.8-27B-FP8
+  argv:
+    --model: Qwen/Qwen3.8-27B-FP8
+
+offline-qwen38-27b-fp4-gpus:
+  inherits: _offline-qwen38-27b
+  url:
+    - https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4
+    - https://huggingface.co/amd/Qwen3.8-27B-Quark-AWQ-MXFP4
+  argv:
+    --model: nvidia/Qwen3.8-27B-NVFP4
+    --model-rocm: amd/Qwen3.8-27B-Quark-AWQ-MXFP4
+
+# One engine per GPU (the model fits one GPU: ~57B params with the PLE table)
+# vLLM 0.32.0 (the suite's pin) has no Qwen4MoeForConditionalGeneration, no release has it yet:
+# these run in a venv of their own with vLLM's nightly wheel and its torch, built by the cluster's
+# prepare step (slurm lynx_prepare.sh VLLM_DEV=1), never by `milabench install` (manual_venv).
+_offline-qwen4-35b-a3b:
+  inherits: _offline-precision
+  install_group: vllm-dev
+  manual_venv: true
+  # the nightly venv is CUDA only
+  requires_capabilities:
+    - "arch == 'cuda'"
+  tags:
+    - moe
+  plan:
+    method: per_gpu
+  argv:
+    --tensor-parallel-size: 1
+
+offline-qwen4-35b-a3b-bf16-gpus:
+  inherits: _offline-qwen4-35b-a3b
+  url: https://huggingface.co/Qwen/Qwen4-35B-A3B
+  argv:
+    --model: Qwen/Qwen4-35B-A3B
+
+offline-qwen4-35b-a3b-fp8-gpus:
+  inherits: _offline-qwen4-35b-a3b
+  url: https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8
+  argv:
+    --model: Qwen/Qwen4-35B-A3B-FP8
+
+offline-qwen4-35b-a3b-fp4-gpus:
+  inherits: _offline-qwen4-35b-a3b
+  url:
+    - https://huggingface.co/RedHatAI/Qwen4-35B-A3B-NVFP4
+    - https://huggingface.co/amd/Qwen4-35B-A3B-Quark-MXFP4
+  argv:
+    --model: RedHatAI/Qwen4-35B-A3B-NVFP4
+    --model-rocm: amd/Qwen4-35B-A3B-Quark-MXFP4

@@ -362,10 +362,32 @@ def add_real_text_options(parser):
     # caching on still prefills every prompt in full; warm: requests may reuse each other's prefixes
     # (agent-shaped passes). auto: warm for --dataset-name prefix_repetition, cold otherwise, on vLLM only
     parser.add_argument("--prefix-cache", choices=("auto", "cold", "warm"), default="auto")
+    # Pass size, in waves of --max-concurrency requests. The score samples 30 buckets between the end of the
+    # first wave and the last launch (benchmate.timeline): fewer than 31 waves leave a bucket less than one
+    # request per slot. Warm-up waves run first, unmeasured (vLLM's --num-warmups): the first waves after
+    # server start hit kernels compiled on first use (Triton / CuTeDSL JIT, autotuner shapes) and ran at
+    # 40% of the steady rate, with the GPUs idle while the server compiled. 0 turns either off.
+    parser.add_argument("--min-waves", type=int, default=31)
+    parser.add_argument("--warmup-waves", type=int, default=4)
 
 
 # set by benchmark() for the pass being run: salt every request (see --prefix-cache)
 _cold_requests = False
+
+
+def size_pass(args, argv) -> None:
+    """--num-prompts to at least --min-waves waves of --max-concurrency, and --num-warmups (unless the argv sets
+    it) to --warmup-waves waves. Without --max-concurrency there are no waves: left as is."""
+    conc = getattr(args, "max_concurrency", None)
+    if not conc:
+        return
+    floor = args.min_waves * conc
+    if args.num_prompts < floor:
+        print(f"num-prompts: {args.num_prompts} -> {floor} ({args.min_waves} waves of {conc})", flush=True)
+        args.num_prompts = floor
+    if "--num-warmups" not in argv and hasattr(args, "num_warmups"):
+        args.num_warmups = args.warmup_waves * conc
+        print(f"num-warmups: {args.num_warmups} ({args.warmup_waves} waves of {conc}, not measured)", flush=True)
 
 
 def resolve_prefix_cache(args, backend: str | None) -> bool:
@@ -599,6 +621,7 @@ def benchmark(argv, *, samples_hook=None, parser_hook=None):
     args = parser.parse_args(argv)
     from benchmate.benchserve.quality import _server_section
 
+    size_pass(args, argv)
     _cold_requests = resolve_prefix_cache(args, _server_section()[0])
     print(f"prefix cache: {'cold (cache_salt per request)' if _cold_requests else 'warm'}")
 

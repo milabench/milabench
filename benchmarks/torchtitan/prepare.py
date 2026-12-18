@@ -1,12 +1,21 @@
 #!/usr/bin/env python
-"""Stage tokenizers / HF weights and tiny datasets for torchtitan benches."""
+"""Stage tokenizers / HF weights and tiny datasets for torchtitan benches.
+
+Native precision recipes (``--recipe`` in the bench argv) are prepared by
+prepare_sft.py; the tt_configs benches (dev.yaml) by bench name, below.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
+
+# make_env sets the runs offline; prepare is the step that downloads.
+os.environ["HF_HUB_OFFLINE"] = "0"
+os.environ["HF_DATASETS_OFFLINE"] = "0"
 
 from huggingface_hub import snapshot_download
 
@@ -137,6 +146,11 @@ def download_assets(repo_id: str, mode: str, dest: Path) -> None:
 
 
 def main():
+    if any(a == "--recipe" or a.startswith("--recipe=") for a in sys.argv[1:]):
+        import prepare_sft
+
+        return prepare_sft.main()
+
     cfg = _config()
     name = cfg.get("name", "")
     code = _code_dir()

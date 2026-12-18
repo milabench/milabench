@@ -1,28 +1,71 @@
+# TorchTitan (torchtitan main). Two kinds of runs share this environment:
+#  - native SFT across GEMM precisions (--recipe, recipes.py): Qwen3.8-27B /
+#    Qwen4-35B-A3B, bf16 / MXFP8 / NVFP4;
+#  - the transformers-backend recipes of dev.yaml (--config, tt_configs/),
+#    written against the older pin ecae62f: not yet ported to main.
+#
+# torch: the suite's torch (platforms.toml, 2.15.0). TorchTitan main tracks the
+# PyTorch nightly (2.17.0.dev at this pin); against 2.15 the only import break is
+# torch.distributed.functional_collectives (Qwen4), aliased by torch_compat.py.
+# Checked on CPU: both models' configs, the six precision variants and the
+# trainer hooks build; not yet run on a GPU.
+
 [common]
 dependencies = [
     "voir>=0.2.19,<0.3",
+    "psutil",
     "torch",
-    "transformers>=5.9.0,<6",
-    "datasets>=3.6.0,<4.8.0",
-    "tokenizers>=0.15.0",
-    "safetensors",
-    "tyro",
+    "huggingface_hub",
+    # torchtitan main 9bf6c2f (2026-12-14): native Qwen4-MoE 35B-A3B (d3c2aaf),
+    # MXFP8 / NVFP4 linear and grouped-expert transforms.
+    # Its requirements.txt at that commit, made explicit:
+    "torchtitan @ git+https://github.com/pytorch/torchtitan.git@9bf6c2f2ff56e6026f5f291bf754b7dc6c03291c",
+    "grain==0.2.18",
+    "datasets>=5.2.0",
+    "pyarrow<26",
     "tensorboard",
     "wandb",
+    "tokenizers>=0.15.0",
+    "renderers==0.3.0",
+    "httpx==0.28.1",
+    "safetensors",
     "einops",
     "pillow",
-    "spmd_types==0.2.1",
+    "spmd_types==0.3.1",
+    # tt_configs/ (transformers_modeling_backend) and its CLI.
+    "transformers>=5.9.0,<6",
+    "tyro",
     "torchdata>=0.8.0",
-    "huggingface_hub",
     "argklass",
-    "torchtitan @ git+https://github.com/pytorch/torchtitan.git@ecae62f1591c3a73ed78a25d7c68f249bd61caa6",
+    # Gated DeltaNet / QSA kernels: Triton ("fused") everywhere, CuTeDSL on SM100.
+    "attn-gym[linear]==0.0.21",
+    "torch_remat @ git+https://github.com/meta-pytorch/remat.git@6c05e8d8d6895a60dcc02674af0774b28155b5af",
+    "torch_checkpointing @ git+https://github.com/meta-pytorch/torch_checkpointing.git@5c45dc320441d62feb319ed752cdab982bef843c",
 ]
 
+# MXFP8 / NVFP4 training (SM100 only). MXFP8 linears need torchao's 32x32
+# swizzled cast kernels, in no torchao release (0.18.0 is the latest): the
+# nightly TorchTitan's CI uses, pinned by date. Its compiled extensions target
+# the torch nightly; the MXFP8/NVFP4 paths use its Triton / CuTeDSL kernels.
 [cuda]
-dependencies = []
+dependencies = [
+    "torchao @ https://download.pytorch.org/whl/nightly/cu132/torchao-0.19.0.dev20261201%2Bcu132-cp310-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl ; platform_machine == 'x86_64'",
+    "torchao @ https://download.pytorch.org/whl/nightly/cu132/torchao-0.19.0.dev20261201%2Bcu132-cp310-abi3-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl ; platform_machine == 'aarch64'",
+    "nvidia-cutlass-dsl",
+    "apache-tvm-ffi",
+    # FA4 (flash_attn.cute): TorchTitan routes varlen attention to it on SM100+
+    # and refuses to run without it ("FA4 is required for Varlen attention").
+    # Same requirement as TorchTitan's B200 CI.
+    "flash-attn-4[cu13]>=4.0.0b38",
+]
 
+# bf16 only: TorchTitan's MXFP8 / NVFP4 transforms require SM100 (CUDA).
 [rocm]
 dependencies = []
 
+# MXFP8 / NVFP4 need CUDA; xpu keeps the bf16 / tt_configs runs.
 [xpu]
 enabled = true
+
+[hpu]
+enabled = false

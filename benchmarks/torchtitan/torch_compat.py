@@ -1,4 +1,9 @@
-"""PyTorch / torchtitan / voir shims for ROCm milabench runs."""
+"""PyTorch / torchtitan / voir shims.
+
+``ensure_native_torch_compat``: native precision recipes (``--recipe``,
+recipes.py) on TorchTitan main. ``ensure_torchtitan_torch_compat``: the
+transformers-backend recipes of tt_configs/ (written for the older pin).
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,7 @@ from dataclasses import dataclass
 from functools import wraps
 import inspect
 import os
+import sys
 import time
 from typing import Callable, Optional, Tuple, Union
 
@@ -364,10 +370,42 @@ def _patch_distributed_set_timeout() -> None:
     dist.set_timeout = set_timeout
 
 
+def ensure_public_functional_collectives() -> None:
+    """Expose ``torch.distributed.functional_collectives`` on torch < 2.17.
+
+    TorchTitan main imports the public name, added after torch 2.15 (Qwen4's
+    row-sharded PLE embedding: ``all_to_all_single``, ``wait_tensor``). torch
+    2.15 has the same functions under the private name; 2.17 adds a
+    keyword-only ``config`` argument that TorchTitan does not pass.
+    """
+    name = "torch.distributed.functional_collectives"
+    if name in sys.modules:
+        return
+    try:
+        import torch.distributed.functional_collectives  # noqa: F401
+
+        return
+    except ImportError:
+        pass
+    import torch.distributed as dist
+    import torch.distributed._functional_collectives as private
+
+    sys.modules[name] = private
+    dist.functional_collectives = private
+
+
+def ensure_native_torch_compat() -> None:
+    """Shims for the native recipes; call before torchtitan is imported."""
+    _ensure_nccl_init_env()
+    ensure_voir_pipe_compat()
+    ensure_public_functional_collectives()
+
+
 def ensure_torchtitan_torch_compat() -> None:
     """Backfill torch.distributed.fsdp APIs expected by upstream torchtitan."""
     _ensure_nccl_init_env()
     ensure_voir_pipe_compat()
+    ensure_public_functional_collectives()
     _patch_distributed_set_timeout()
 
     import torch.distributed.fsdp as fsdp_mod

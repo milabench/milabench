@@ -13,6 +13,24 @@ built-in benchmarking client (`vllm bench serve`).
 
 Both use all available GPUs via `--tensor-parallel-size "{gpu_count}"`.
 
+## Offline mode (`offline: true`, `offline.py`)
+
+Entries with `offline: true` (`offline-qwen38-27b-{bf16,fp8,fp4}-gpus`, one engine per GPU,
+`offline-qwen4-35b-a3b-*`) run vLLM's engine in-process instead of a server:
+`offline.py` gets the entry's plain `argv` (the `server` / `client` sections are
+not used). Same checkpoints as the matching `serving-*` entries, fed like
+`llm-chat-completion` (benchmarks/inference): batches of prompts from a dataset
+(`--dataset hendrydong/gpqa_diamond --split test --field problem`).
+
+- One `LLM.generate` call per batch of `--batch-size` (256) prompts (also vLLM
+  `max_num_seqs`), 128 tokens out per prompt, greedy, EOS ignored, so every
+  precision generates the same tokens. `--max-num-batched-tokens` is pinned
+  (vLLM's default depends on the GPU).
+- One rate per batch: total tokens (prompt + generated) per second, as the
+  serving benchmarks. 5 warm-up batches (not reported), then 40 measured.
+- The dataset is shorter than the run and repeats, so prefix caching is off.
+- `--model-rocm` overrides `--model` on ROCm (fp4: NVFP4 on CUDA, MXFP4 on ROCm).
+
 ## What it measures
 
 Multi-GPU inference serving throughput: request throughput, time-to-first-token

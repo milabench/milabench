@@ -37,6 +37,9 @@ class Update(Command):
     archive (<archive>.fingerprints.json); a bench without a record is prepared.
     --mark-only records the current fingerprints without preparing anything (to
     start the records on an archive that is already up to date).
+    --check lists the benches that --only-stale would prepare, prepares nothing,
+    and exits with 3 when there is at least one (0 when the archive is up to date):
+    the caller takes the archive write lock only when there is something to write.
     """
 
     name = "update"
@@ -52,6 +55,7 @@ class Update(Command):
         shortrace : bool            = False                 # On error show short stacktrace
         only_stale: bool            = False                 # Skip the benches whose fingerprint did not change
         mark_only : bool            = False                 # Record the fingerprints, prepare nothing
+        check     : bool            = False                 # List the stale benches, exit 3 if any, prepare nothing
     # fmt: on
 
     @staticmethod
@@ -63,6 +67,7 @@ class Update(Command):
 
         mp = get_multipack(args, run_name="cherrybin.update.{time}")
         recorded = load_fingerprints(args.shared)
+        stale = []
 
         # One bench at a time so a huge prepare is flushed to the archive
         # before the next download starts.
@@ -77,8 +82,12 @@ class Update(Command):
                 save_fingerprint(args.shared, bench, fingerprint)
                 print(f"[{bench}] fingerprint recorded")
                 continue
-            if args.only_stale and recorded.get(bench) == fingerprint:
+            if (args.only_stale or args.check) and recorded.get(bench) == fingerprint:
                 print(f"[{bench}] unchanged since it was archived, skip")
+                continue
+            if args.check:
+                print(f"[{bench}] stale")
+                stale.append(bench)
                 continue
 
             orig_data, orig_cache = isolate_pack_dirs(pack)
@@ -104,6 +113,8 @@ class Update(Command):
             else:
                 mirror_isolated_to_standard(pack, orig_data, orig_cache)
 
+        if args.check:
+            return 3 if stale else 0
         return 0
 
 
