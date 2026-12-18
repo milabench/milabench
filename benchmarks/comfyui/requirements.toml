@@ -1,0 +1,9 @@
+# Client side only: main.py drives a ComfyUI server ($MILABENCH_COMFY_ROOT, run with $MILABENCH_COMFY_PYTHON,
+# provisioned outside milabench). The client needs voir + torchcompat (GPU monitor) and huggingface-hub (model files).
+[common]
+dependencies = [
+    "torch",
+    "torchcompat",
+    "voir",
+    "huggingface-hub",
+]

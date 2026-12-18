@@ -1,0 +1,19 @@
+# Intel XPU (Arc Pro B70 / Battlemage, Data Center GPU Max), one machine.
+system:
+  arch: xpu
+  sshkey: ~/.ssh/id_ed25519
+
+  env:
+    # scripts/homelab/run.sh points these (and PATH, for ocloc) at $MILABENCH_BASE/extra/xpu-dev (scripts/homelab/
+    # xpu_dev.sh: libze-dev and intel-ocloc without root): torch.compile (Inductor + triton-xpu) compiles its kernel
+    # launchers against Level Zero and runs ocloc, and vLLM's engine fails at start without them. A local benchmark
+    # inherits them; forwarded here for the remote ones. Not PATH: system.env would win over the venv's own PATH.
+    CPATH: "<FORWARD>"
+    LIBRARY_PATH: "<FORWARD>"
+    LD_LIBRARY_PATH: "<FORWARD>"
+
+  nodes:
+    - name: local
+      ip: 127.0.0.1
+      main: true
+      user: username

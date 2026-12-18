@@ -33,11 +33,20 @@ MILABENCH_SRC=${MILABENCH_SRC:-$(cd "$HERE/../.." && pwd)}
 export MILABENCH_BASE=${MILABENCH_BASE:-/opt/milabench}
 # milabench CLI venv: this checkout and benchmate editable, released dependencies
 #   uv venv -p 3.12 $MILABENCH_BASE/venv/homelab-cli && uv pip install --python ... -e . -e ./benchmate nvidia-ml-py
+#   (Intel XPU: dpctl instead of nvidia-ml-py, voir's XPU monitor reads the devices through it)
 MILABENCH_VENV=${MILABENCH_VENV:-$MILABENCH_BASE/venv/homelab-cli}
 PY="$MILABENCH_VENV/bin/python"
 MB="$MILABENCH_VENV/bin/milabench"
 
-export MILABENCH_GPU_ARCH=${MILABENCH_GPU_ARCH:-cuda}
+# the GPU vendor: from its tool when not given (cuda by default)
+if [[ -z ${MILABENCH_GPU_ARCH:-} ]]; then
+    if command -v nvidia-smi >/dev/null; then MILABENCH_GPU_ARCH=cuda
+    elif command -v xpu-smi >/dev/null; then MILABENCH_GPU_ARCH=xpu
+    elif command -v amd-smi >/dev/null || command -v rocm-smi >/dev/null; then MILABENCH_GPU_ARCH=rocm
+    else MILABENCH_GPU_ARCH=cuda
+    fi
+fi
+export MILABENCH_GPU_ARCH
 CONFIG=${CONFIG:-all.yaml}
 if [[ $CONFIG == /* ]]; then export MILABENCH_CONFIG=$CONFIG; else export MILABENCH_CONFIG=$MILABENCH_SRC/config/homelab/$CONFIG; fi
 export MILABENCH_SYSTEM=${MILABENCH_SYSTEM:-$MILABENCH_BASE/data/system.yaml}
@@ -51,6 +60,23 @@ export UV_HTTP_RETRIES=${UV_HTTP_RETRIES:-10}
 [[ -d $MILABENCH_BASE/extra/comfyui/ComfyUI ]] && export MILABENCH_COMFY_ROOT=${MILABENCH_COMFY_ROOT:-$MILABENCH_BASE/extra/comfyui/ComfyUI}
 [[ -x $MILABENCH_BASE/venv/comfyui/bin/python ]] && export MILABENCH_COMFY_PYTHON=${MILABENCH_COMFY_PYTHON:-$MILABENCH_BASE/venv/comfyui/bin/python}
 [[ -d $MILABENCH_BASE/extra/llamacpp/llama.cpp ]] && export MILABENCH_LLAMACPP_ROOT=${MILABENCH_LLAMACPP_ROOT:-$MILABENCH_BASE/extra/llamacpp/llama.cpp}
+
+# Intel XPU: torch.compile (Inductor + triton-xpu) builds kernel launchers against Level Zero (headers and
+# -lze_loader from libze-dev) and runs ocloc (intel-ocloc). Without them vLLM's engine dies at start. Without root,
+# scripts/homelab/xpu_dev.sh unpacks both under $MILABENCH_BASE/extra/xpu-dev: put it on the paths, and forward
+# them to the benchmarks (system.env, config/examples/system.xpu.yaml)
+if [[ $MILABENCH_GPU_ARCH == xpu ]]; then
+    XPU_DEV=$MILABENCH_BASE/extra/xpu-dev
+    if [[ -d $XPU_DEV/usr ]]; then
+        XPU_LIB=$(ls -d "$XPU_DEV"/usr/lib/*-linux-gnu | head -1)
+        export PATH=$XPU_DEV/usr/bin:$PATH
+        export CPATH=$XPU_DEV/usr/include${CPATH:+:$CPATH}
+        export LIBRARY_PATH=$XPU_LIB${LIBRARY_PATH:+:$LIBRARY_PATH}
+        export LD_LIBRARY_PATH=$XPU_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    elif ! command -v ocloc >/dev/null || [[ ! -f /usr/include/level_zero/ze_api.h ]]; then
+        echo "no ocloc / Level Zero headers: torch.compile will fail (apt install libze-dev intel-ocloc, or scripts/homelab/xpu_dev.sh)" >&2
+    fi
+fi
 
 # container runtime of the SWE-bench / QualityBench code tasks: podman when it answers
 if [[ -z ${MILABENCH_CONTAINER:-} ]] && podman info >/dev/null 2>&1; then export MILABENCH_CONTAINER=podman; fi
@@ -79,6 +105,9 @@ if [[ -z ${INSTALL_ARGS+x} ]]; then
     INSTALL_ARGS=()
     if [[ $(uname -m) == aarch64 && $MILABENCH_GPU_ARCH == cuda ]]; then
         INSTALL_ARGS=(--variant unpinned --set torch=2.14.0 cuda=130)
+    elif [[ $MILABENCH_GPU_ARCH == xpu ]] && ! ls "$MILABENCH_SRC"/.pin/constraints.xpu.torch2150.txt >/dev/null 2>&1; then
+        # Intel XPU: no lockfile for torch 2.15 + xpu (.pin has torch 2.10 only), the platform constraints apply
+        INSTALL_ARGS=(--variant unpinned)
     fi
 else
     read -r -a INSTALL_ARGS <<< "$INSTALL_ARGS"
@@ -117,7 +146,12 @@ step() { echo; echo "===== [$(date '+%F %T')] $* ====="; }
 has() { [[ " $STEPS " == *" $1 "* ]]; }
 
 step "homelab on $(hostname) | run=$RUN_NAME | config=$MILABENCH_CONFIG | src=$MILABENCH_SRC@$(git -C "$MILABENCH_SRC" rev-parse --short HEAD 2>/dev/null)"
-nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+case $MILABENCH_GPU_ARCH in
+    cuda) nvidia-smi --query-gpu=name,driver_version --format=csv,noheader ;;
+    xpu)  xpu-smi discovery 2>/dev/null | grep -E "Device (ID|Name)" | paste - - | sed -E "s/ +\|? *Device Name: / /; s/\|//g; s/ +/ /g" ;;
+    rocm) amd-smi static --asic 2>/dev/null | grep -m2 -E "MARKET_NAME" || rocm-smi --showproductname 2>/dev/null ;;
+esac
+echo "gpu arch: $MILABENCH_GPU_ARCH"
 echo "unified memory: $UNIFIED | memory fraction cap: ${MILABENCH_GPU_MEMORY_FRACTION_MAX:-none} | KV cache fit: ${MILABENCH_KV_CACHE_FIT:-no} | page cache eviction: ${MILABENCH_EVICT_PAGE_CACHE:-none} | containers: ${MILABENCH_CONTAINER:-auto}"
 df -h "$MILABENCH_BASE" | tail -1
 
@@ -146,8 +180,13 @@ if has run; then
     "$PY" "$HERE/plan.py" "$MILABENCH_CONFIG" --exclude "${EXCLUDE:-}" --out "$RUN_DIR/report/plan.json" 2>&1 | grep -v "monitor tag" | tail -1
     # the node sampler: one process for the whole run, its own folder per attempt
     NODEMON_DIR=$RUN_DIR/nodemon/$STAMP
-    "$PY" -m benchmate.nodemon --out "$NODEMON_DIR" --bench "$RUN_NAME" > "$RUN_DIR/nodemon.$STAMP.log" 2>&1 &
-    NODEMON=$!
+    NODEMON=
+    if "$PY" -c "import benchmate.nodemon" 2>/dev/null; then
+        "$PY" -m benchmate.nodemon --out "$NODEMON_DIR" --bench "$RUN_NAME" > "$RUN_DIR/nodemon.$STAMP.log" 2>&1 &
+        NODEMON=$!
+    else
+        echo "no benchmate.nodemon in this checkout: no node samples (energy from the benchmarks' own GPU samples)"
+    fi
     # black box for hard hangs: kernel messages + GPU readings fsync'ed every second (one per boot, outlives the run)
     pgrep -f "scripts/homelab/blackbox.py" > /dev/null || nohup python3 "$HERE/blackbox.py" "$MILABENCH_BASE/runs" > /dev/null 2>&1 &
 
@@ -157,8 +196,8 @@ if has run; then
     "$PY" -m benchmate.memguard --pid "$MBPID" --log "$RUN_DIR/memguard.log" > "$RUN_DIR/memguard.$STAMP.log" 2>&1 &
     GUARD=$!
     wait "$MBPID"; rc_run=$?
-    kill "$GUARD" "$NODEMON" 2>/dev/null
-    wait "$GUARD" "$NODEMON" 2>/dev/null
+    kill "$GUARD" ${NODEMON:+"$NODEMON"} 2>/dev/null
+    wait "$GUARD" ${NODEMON:+"$NODEMON"} 2>/dev/null
     [[ -s $RUN_DIR/memguard.log ]] && { echo "memguard events:"; grep '"kill"' "$RUN_DIR/memguard.log" | cut -c1-400; }
 fi
 
