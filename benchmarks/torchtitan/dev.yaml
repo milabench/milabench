@@ -12,7 +12,7 @@ _torchtitan:
   definition: .
   enabled: true
   install_variant: unpinned
-  install_group: torch
+  install_group: torchtitan  # same venv as the --recipe benches (config/training.yaml)
   weight: 0.0
   max_duration: 3600
   tags:

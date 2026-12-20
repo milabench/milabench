@@ -48,6 +48,9 @@ _kimi:
       stop: 1000000
   client:
     argv:
+      # passes sized by hand (time budget): no 31-wave floor, no warm-up waves
+      --min-waves: 0
+      --warmup-waves: 0
       --model: moonshotai/Kimi-K3
       --trust-remote-code: true
       --dataset-name: random

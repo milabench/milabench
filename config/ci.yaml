@@ -65,11 +65,6 @@ _bert-base:
 
 # ---- timm ----
 
-focalnet:
-  voir:
-    options:
-      stop: 5
-
 # ---- diffusion ----
 
 _diffusion:
@@ -185,11 +180,6 @@ whisper:
     options:
       stop: 5
 
-brax:
-  voir:
-    options:
-      stop: 80
-
 # ---- recursiongfn ----
 
 recursiongfn:
@@ -229,12 +219,16 @@ vllm-dense-physics-gpus:
   client:
     argv:
       --num-prompts: 10
+      --min-waves: 0
+      --warmup-waves: 0
 
 vllm-moe-code-gpus:
   enabled: false
   client:
     argv:
       --num-prompts: 10
+      --min-waves: 0
+      --warmup-waves: 0
 
 # ---- inference pipelines ----
 
@@ -292,4 +286,6 @@ vllm-dense-physics-gpus:
   client:
     argv:
       --num-prompts: 1
+      --min-waves: 0
+      --warmup-waves: 0
       --max-concurrency: 1

@@ -1,4 +1,21 @@
-from dataclasses import dataclass
+"""voir instrumentation for the TorchTitan pack.
+
+Native precision recipes (``--recipe``): TorchTitan's Trainer is wrapped by
+``instrument.py``; benchmate times the steps and pushes one ``rate`` (global
+tokens/s) per measured step, plus ``loss`` and a final ``summary`` event, and
+the stop is applied on every rank at the same step.
+
+tt_configs recipes (``--config``, dev.yaml): ``Trainer.train_step`` is timed
+by ManualTimedIterator (below); written for the older TorchTitan pin.
+
+Options (milabench ``voir.options``):
+    skip          warm-up steps, not timed
+    stop          measured steps
+    stop_seconds  native recipes: if > 0, measure for this long instead
+"""
+
+import sys
+from dataclasses import dataclass, replace
 
 from voir import configurable
 from voir.phase import StopProgram
@@ -128,18 +145,43 @@ class Config:
     interval: str = "1s"
     skip: int = 5
     stop: int = 20
+    stop_seconds: float = 0.0
     gpu_poll: float = 0.25
+
+
+def _uses_recipe() -> bool:
+    # voir's own argv: ``voir [voir options] main.py <script argv>``.
+    return any(a == "--recipe" or a.startswith("--recipe=") for a in sys.argv)
 
 
 @configurable
 def instrument_main(ov, options: Config):
     yield ov.phases.init
 
-    voirfile_monitor(ov, options)
+    native = _uses_recipe()
+    if native:
+        # The stop is applied on every rank by the instrumented trainer at the
+        # same step. voir's own early stop acts on rank 0 only, which would
+        # leave the other ranks blocked in collectives: keep it out of reach.
+        voirfile_monitor(ov, replace(options, stop=10**9))
+    else:
+        voirfile_monitor(ov, options)
 
     yield ov.phases.load_script
 
-    _install_torchtitan_metrics()
+    if native:
+        from instrument import TrainerInstrument, install
+
+        install(
+            TrainerInstrument(
+                skip=options.skip,
+                stop=options.stop,
+                stop_seconds=options.stop_seconds or None,
+                push=sumggle_push(),
+            )
+        )
+    else:
+        _install_torchtitan_metrics()
 
     with forward_voir_file():
         try:

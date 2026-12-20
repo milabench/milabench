@@ -321,7 +321,16 @@ class PackageCore:
         )
         self._nox_session = Session(self._nox_runner)
         self._nox_runner._create_venv()
-        grp = config.get("group", config["name"])
+
+        # nox replaces the venv name by a hash when envdir/name is too long
+        # (> 87 chars, e.g. a long scratch path + "torchtitan"); follow it, so
+        # every user of dirs.venv points at the venv that actually exists.
+        location = getattr(self._nox_runner.venv, "location", None)
+        if location and XPath(location) != self.dirs.venv:
+            self.dirs.venv = XPath(location)
+            config["dirs"]["venv"] = str(location)
+
+        grp =config.get("group", config["name"])
         ig = config.get("install_group", grp)
         self.install_mark_file = self.dirs.extra / f"mark_{ig}"
 

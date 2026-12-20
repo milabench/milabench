@@ -142,6 +142,10 @@ class VLLM(Package):
     # be present.
     main_script = f"main.py"
 
+    # ``offline: true`` entries: vLLM's engine in-process, no server (offline.py,
+    # plain ``argv``; the ``server`` / ``client`` sections are not used).
+    offline_script = "offline.py"
+
     # You can remove the functions below if you don't need to modify them.
 
     def make_env(self):
@@ -198,10 +202,20 @@ class VLLM(Package):
         return env
 
     async def install(self):
+        if self.config.get("manual_venv"):
+            # a venv built outside milabench (e.g. vLLM's nightly for models no release has, see
+            # config/inference.yaml): installing the pinned requirements would replace its vLLM / torch
+            group = self.config.get("install_group")
+            await self.message(f"{self.config['name']}: install_group {group} has a manual venv ({self.dirs.venv}), not installed")
+            return
         await super().install()
 
     async def prepare(self):
         await super().prepare()  # super() call executes prepare_script
+
+    @property
+    def offline(self) -> bool:
+        return bool(self.config.get("offline", False))
 
     @property
     def num_machines(self):
@@ -271,10 +285,14 @@ class VLLM(Package):
 
     @property
     def argv(self):
+        if self.offline:
+            return assemble_options(self.config.get("argv", []))
         return self.server_argv() + ['--'] + self.client_argv()
 
     def uses_ray(self) -> bool:
         """True for multi-node or when the server explicitly asks for Ray."""
+        if self.offline:
+            return False
         if self.server_backend() != "vllm" or self.multinode_dp():
             return False
         if self.num_machines > 1:
@@ -289,6 +307,11 @@ class VLLM(Package):
         return False
 
     def build_prepare_plan(self):
+        if self.offline:
+            script = self.dirs.code / self.offline_script
+            return cmd.PackCommand(
+                self, script, "--prepare", *self.argv, env=self.make_env(), cwd=script.parent
+            )
         # Prefer prepare-friendly client argv (1 prompt) while still downloading
         # the server model from the positional / server argv.
         prep = self.dirs.code / self.prepare_script
@@ -303,6 +326,10 @@ class VLLM(Package):
         return self._merged_section("client").get("passes") or []
 
     def build_run_plan(self):
+        if self.offline:
+            script = self.dirs.code / self.offline_script
+            pack = cmd.PackCommand(self, script, lazy=True)
+            return cmd.VoirCommand(pack, cwd=script.parent).use_stdout()
         main = self.dirs.code / self.main_script
         target = self
         if self.client_passes():
