@@ -102,6 +102,22 @@ def main(argv=None):
         download_hf_model(model)
         return 0
 
+    import os
+    import tempfile
+
+    # CUDA is initialized in this process before the engine starts (torchcompat, the
+    # monitor): its engine core must be spawned, not forked. vLLM 0.32 switches by
+    # itself, the 0.36 nightly (install_group vllm-dev) forks and the child fails with
+    # "Cannot re-initialize CUDA in forked subprocess".
+    os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    # trust_remote_code: transformers copies the checkpoint's code (Qwen4's tokenizer)
+    # into HF_MODULES_CACHE. The per_gpu plan runs 8 of these at once on one node,
+    # rewriting the same files: a process then imports a half-written module
+    # (no attribute 'Qwen4Tokenizer'). One folder per process.
+    os.environ.setdefault(
+        "HF_MODULES_CACHE", os.path.join(tempfile.gettempdir(), f"hf_modules.{os.getpid()}")
+    )
+
     import torchcompat.core as accelerator
     from benchmate.monitor import bench_monitor
     from benchmate.observer import BenchObserver
