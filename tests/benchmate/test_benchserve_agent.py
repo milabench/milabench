@@ -133,6 +133,15 @@ def test_supported_tasks_follow_the_server():
     assert quality.supported_tasks(["logprobs"], "sglang", {})[0] == []
 
 
+def test_code_tasks_need_a_container(monkeypatch):
+    tasks = ["gsm8k", "humaneval", "mbpp", "lcb"]
+    monkeypatch.setattr(quality.tools, "container_runtime", lambda: None)
+    kept, dropped = quality.supported_tasks(tasks, "llamacpp", {})
+    assert kept == ["gsm8k"] and set(dropped) == {"humaneval", "mbpp", "lcb"}
+    monkeypatch.setattr(quality.tools, "container_runtime", lambda: "podman")
+    assert quality.supported_tasks(tasks, "llamacpp", {}) == (tasks, {})
+
+
 def test_quality_summary_from_results_file():
     results = {
         "tasks": [{"id": "gsm8k", "label": "GSM8K", "off": {"k": 90, "n": 132, "acc": 68.18, "ci": [60.0, 75.4]}},

@@ -76,6 +76,9 @@ def make_observer():
     The GPU monitor's samples (power, memory, load) go through `recorder` too: while a pass is recorded
     they land in the pass's file, so its energy is that of its own requests.
     """
+    from benchmate.torch_compat import patch
+
+    patch()  # torch >= 2.15 on XPU: torchcompat's import needs torch.xpu.amp
     import torchcompat.core as accelerator
     from benchmate.observer import BenchObserver
     from benchmate.toggles import get_observation_count

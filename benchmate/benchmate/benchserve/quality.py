@@ -219,13 +219,31 @@ def supported_tasks(tasks: list[str], backend: str, server_argv: dict) -> tuple[
         context = server_argv.get("--max-model-len") or server_argv.get("--context-length")
         if context is not None and int(context) < 32768:
             dropped["needle"] = f"needs a 32k context (server: {context})"
+    dropped.update(container_tasks_dropped(tasks))
     return [t for t in tasks if t not in dropped], dropped
+
+
+# tasks that run model-written code in a container (QualityBench's default sandbox)
+CONTAINER_TASKS = ("humaneval", "mbpp", "lcb")
+
+
+def container_tasks_dropped(tasks) -> dict:
+    """{task: why} for the code tasks when neither docker nor podman runs here: the other tasks still score."""
+    code = [t for t in tasks if t in CONTAINER_TASKS]
+    if not code or tools.container_runtime():
+        return {}
+    return {t: "runs model-written code in a container: no docker or podman answers here" for t in code}
 
 
 def prepare(spec: dict):
     """Install QualityBench, its harness environments, datasets and the LiveCodeBench image."""
     tools.ensure("qualitybench")
     tasks = list(_task_options(spec.get("tasks")))
+    for task, why in container_tasks_dropped(tasks).items():
+        print(f"[quality] not preparing {task}: {why}", flush=True)
+        tasks.remove(task)
+    if not tasks:
+        return
     if (image := evalplus_image()) and {"humaneval", "mbpp"} & set(tasks):
         ensure_evalplus_image(image)
     subprocess.run(_command("setup", "--tasks", ",".join(tasks)), check=True, env=_env())

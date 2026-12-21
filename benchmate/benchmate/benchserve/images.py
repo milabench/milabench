@@ -130,6 +130,9 @@ def request(args):
 
 
 def prepare_voir():
+    from benchmate.torch_compat import patch
+
+    patch()  # torch >= 2.15 on XPU: torchcompat's import needs torch.xpu.amp
     import torchcompat.core as accelerator
     from benchmate.monitor import bench_monitor
     from benchmate.observer import BenchObserver
